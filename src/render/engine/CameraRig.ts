@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { clamp, smooth, wrapAngle } from '../../core/math';
 import type { Unit } from '../../sim/world/Unit';
-import type { World } from '../../sim/world/World';
+import type { World, Missile } from '../../sim/world/World';
 
-export type CamMode = 'chase' | 'scope' | 'orbit' | 'free' | 'track';
+export type CamMode = 'chase' | 'scope' | 'orbit' | 'free' | 'track' | 'fpv';
 const _v = new THREE.Vector3(), _f = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
 
 /**
@@ -104,6 +104,32 @@ export class CameraRig {
     cam.lookAt(this.look);
     // compute aim point: march along the camera centre ray against terrain / buildings / units
     this.computeAimPoint(w, u);
+  }
+
+  /**
+   * First-person view from a loitering munition's nose camera: wide lens, looking where the operator steers,
+   * with a little airframe buffet.
+   */
+  updateFpv(m: Missile, w: World, owner: Unit, dt: number) {
+    const cam = this.cam;
+    this.mode = 'fpv';
+    this.fov = smooth(this.fov, 74, 10, dt);
+    if (Math.abs(cam.fov - this.fov) > 0.01) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
+    const aim = this.dir(_f);
+    this.pos.copy(m.pos);
+    const floor = w.terrain.surfaceAt(m.pos.x, m.pos.z) + 0.4;
+    if (this.pos.y < floor) this.pos.y = floor;
+    cam.position.copy(this.pos);
+    const t = m.time;
+    cam.position.x += Math.sin(t * 23.1) * 0.05;
+    cam.position.y += Math.sin(t * 17.3) * 0.05;
+    this.look.copy(this.pos).addScaledVector(aim, 100);
+    // bank into turns: roll with the difference between commanded and actual heading
+    const velYaw = Math.atan2(m.vel.x, m.vel.z);
+    this.bankLag = smooth(this.bankLag, clamp(wrapAngle(this.yaw - velYaw) * 0.8, -0.6, 0.6), 4, dt);
+    cam.up.set(Math.sin(this.bankLag) * Math.cos(this.yaw), Math.cos(this.bankLag), -Math.sin(this.bankLag) * Math.sin(this.yaw));
+    cam.lookAt(this.look);
+    this.computeAimPoint(w, owner);
   }
 
   private computeAimPoint(w: World, u: Unit) {

@@ -17,7 +17,7 @@ export interface ShellDef {
   tracer: number; // hex color
 }
 
-export type Seeker = 'ir' | 'radar' | 'saclos' | 'laser' | 'gps' | 'active' | 'arm';
+export type Seeker = 'ir' | 'radar' | 'saclos' | 'laser' | 'gps' | 'active' | 'arm' | 'fpv';
 export interface MissileSpec {
   seeker: Seeker;
   speed: number; // cruise m/s
@@ -38,6 +38,8 @@ export interface MissileSpec {
   loft?: boolean;
   /** runs underwater: depth-keeping, no gravity, detonates under the keel */
   torpedo?: boolean;
+  /** flight time limit in seconds (loitering munitions); otherwise derived from range/speed */
+  endurance?: number;
 }
 
 export interface WeaponDef {
@@ -170,6 +172,12 @@ M('tomahawk', 'BGM-109 Tomahawk Blk V', { seeker: 'gps', speed: 245, boostTime: 
 // Rocket artillery
 M('gmlrs', 'M31A2 GMLRS', { seeker: 'gps', speed: 700, boostTime: 6, maxG: 25, range: 60000, minRange: 1500, pen: 0, explosive: 90, prox: 0, lockCone: 180, navN: 3, vls: true, loft: true }, ['ground', 'naval'], 4, 227);
 M('atacms', 'MGM-140 ATACMS', { seeker: 'gps', speed: 1000, boostTime: 8, maxG: 20, range: 60000, minRange: 3000, pen: 0, explosive: 230, prox: 0, lockCone: 180, navN: 3, vls: true, loft: true }, ['ground', 'naval'], 10, 610);
+// Support call-ins (launched by the tactical support system, not carried on pylons)
+// Switchblade 600: operator-flown loitering munition, Javelin-class tandem warhead for roof attacks
+M('switchblade', 'Switchblade 600', { seeker: 'fpv', speed: 50, boostTime: 0.6, maxG: 20, range: 2000, minRange: 0, pen: 750, explosive: 3.5, prox: 0, lockCone: 180, navN: 3, tandem: true, endurance: 45 }, ['ground', 'naval'], 1, 150);
+// M982 Excalibur: GPS-guided 155 mm shell glides onto its grid point
+M('excalibur', 'M982 Excalibur 155mm', { seeker: 'gps', speed: 300, boostTime: 0, maxG: 6, range: 40000, minRange: 0, pen: 0, explosive: 11, prox: 0, lockCone: 180, navN: 3 }, ['ground', 'naval'], 1, 155);
+W({ id: 'gbu12', name: 'GBU-12 Paveway II', kind: 'bomb', caliber: 273, reload: 1.0, bombGuided: true, spread: 0, targets: ['ground', 'naval'], range: 8000, sound: 'bomb', missile: { seeker: 'laser', speed: 0, boostTime: 0, maxG: 4, range: 8000, minRange: 300, pen: 200, explosive: 87, prox: 0, lockCone: 60, navN: 3 } });
 M('ram', 'RIM-116 RAM', { seeker: 'ir', speed: 750, boostTime: 3, maxG: 40, range: 9000, minRange: 300, pen: 0, explosive: 11, prox: 6, lockCone: 180, navN: 4 }, ['air'], 1.5, 127);
 M('57e6', '57E6 SAM', { seeker: 'saclos', speed: 1100, boostTime: 2, maxG: 35, range: 20000, minRange: 1000, pen: 0, explosive: 20, prox: 9, lockCone: 60, navN: 4 }, ['air'], 1.5, 170);
 M('vshorad', 'Stinger Pod SAM', { seeker: 'ir', speed: 700, boostTime: 3, maxG: 30, range: 8000, minRange: 200, pen: 0, explosive: 3, prox: 5, lockCone: 45, navN: 4 }, ['air'], 1.5, 70);

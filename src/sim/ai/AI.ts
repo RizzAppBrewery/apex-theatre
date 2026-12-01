@@ -30,6 +30,8 @@ export interface AIState {
   reverse: number;
   role: 'cap' | 'strike' | 'assault' | 'defend';
   holdPos: Vector3 | null;
+  /** already reacted to the current laser warning */
+  lwrReacted: boolean;
 }
 
 const _a = new Vector3(), _b = new Vector3(), _c = new Vector3(), _lead = new Vector3();
@@ -42,7 +44,7 @@ export class AIController {
 
   init(u: Unit) {
     const s: AIState = {
-      target: null, retarget: this.rng.range(0, 1), waypoint: u.pos.clone(), wpTimer: 0, evade: 0, evadeDir: new Vector3(),
+      target: null, retarget: this.rng.range(0, 1), waypoint: u.pos.clone(), wpTimer: 0, evade: 0, evadeDir: new Vector3(), lwrReacted: false,
       missileTimer: this.rng.range(2, 6), ciwsHold: 0, aimNoise: new Vector3(), orbit: this.rng.range(0, Math.PI * 2), stuck: 0,
       lastPos: u.pos.clone(), reverse: 0,
       role: u.def.cls === 'fighter' ? (u.weapons.some((w) => w.def.targets.includes('ground') && w.def.kind !== 'auto') && this.rng.chance(0.35) ? 'strike' : 'cap') : u.def.cls === 'attacker' || u.def.cls === 'heli' || u.def.cls === 'drone' || u.def.cls === 'bomber' ? 'strike' : 'assault',
@@ -71,6 +73,12 @@ export class AIController {
       s.evade = 3.5;
       s.evadeDir.set(this.rng.range(-1, 1), this.rng.chance(0.5) ? -0.4 : 0.2, this.rng.range(-1, 1)).normalize();
     }
+    // laser warning receiver: a rangefinder or designator on the hull, pop thermal smoke toward it
+    if (u.domain === 'ground' && u.rwr.laser > 0 && u.smokeCharges > 0 && u.smokeCooldown <= 0 && !s.lwrReacted) {
+      s.lwrReacted = true;
+      if (this.rng.chance(0.35 + sk.cmChance * 0.6)) u.controls.smoke = true;
+    }
+    if (u.rwr.laser <= 0) s.lwrReacted = false;
     if (u.domain === 'ground') this.ground(u, s, dt);
     else if (u.domain === 'air') { if (u.def.air?.heli) this.heli(u, s, dt); else this.jet(u, s, dt); }
     else this.naval(u, s, dt);
@@ -258,7 +266,11 @@ export class AIController {
       const cone = SKILL[this.skill].fireCone * (isAir ? 2.5 : 1) + (primary.def.kind === 'auto' ? 0.02 : 0);
       if (err2 < cone && primary.cooldown <= 0) {
         if (u.def.cls === 'mbt' && Math.abs(u.speed) > 3 && dist > 900) (u as any)._halt = 1.5;
-        else w.tryFire(u, primary);
+        else {
+          // the fire-control laser rangefinder lases the target just before the shot
+          if (t instanceof UnitClass && primary.def.kind === 'gun') w.lase(u, t, 1.2);
+          w.tryFire(u, primary);
+        }
       }
     }
     if ((u as any)._halt > 0) (u as any)._halt -= dt;

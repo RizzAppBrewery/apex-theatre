@@ -41,6 +41,7 @@ export class BattleDirector {
     this.rng = new Rng(seed);
     this.tickets = [cfg.reserve[0] + Math.ceil(cfg.scale / 2), cfg.reserve[1] + Math.ceil(cfg.scale / 2)];
     world.bus.on('kill', ({ victim }) => {
+      if (victim.scripted) return; // support aircraft are not part of the ticket pool
       const t = victim.team;
       this.tickets[t] = Math.max(0, this.tickets[t] - 1);
     });
@@ -120,7 +121,7 @@ export class BattleDirector {
 
   activeCount(team: Team, dom: Domain) {
     let n = 0;
-    for (const u of this.world.units) if (u.alive && u.team === team && u.domain === dom) n++;
+    for (const u of this.world.units) if (u.alive && u.team === team && u.domain === dom && !u.scripted) n++;
     return n;
   }
   activeTotal() { return this.world.units.filter((u) => u.alive).length; }
@@ -159,7 +160,7 @@ export class BattleDirector {
     else if (this.cfg.timeLimit > 0 && w.time > this.cfg.timeLimit) this.ended = this.tickets[0] > this.tickets[1] ? 0 : this.tickets[1] > this.tickets[0] ? 1 : 2;
   }
 
-  activeAll(team: Team) { let n = 0; for (const u of this.world.units) if (u.alive && u.team === team) n++; return n; }
+  activeAll(team: Team) { let n = 0; for (const u of this.world.units) if (u.alive && u.team === team && !u.scripted) n++; return n; }
 
   private sectorOf(x: number, z: number) {
     const w = this.world;

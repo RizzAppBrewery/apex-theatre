@@ -12,6 +12,7 @@ import { WaveField, SEA_STATES } from '../vehicles/naval/waves';
 import { resolveImpact, applyBlast, applyTorpedo, checkDeath, kill, type ImpactReport } from '../damage/DamageModel';
 import { penKind } from '../ballistics/armor';
 import { pnAccel } from '../ballistics/guidance';
+import { SupportOps } from '../support/Support';
 import { stepGround } from '../vehicles/ground/ground';
 import { stepAir } from '../vehicles/air/air';
 import { stepNaval } from '../vehicles/naval/naval';
@@ -68,6 +69,8 @@ export interface WorldEvents extends Record<string, unknown> {
   smoke: { cloud: SmokeCloud };
   aps: { unit: Unit; pos: Vector3 };
   capture: { point: CapturePointState; team: Team };
+  /** an artillery round is ~2 s from impact (whistle) */
+  incoming: { pos: Vector3; eta: number; team: Team };
 }
 
 const _a = new Vector3(), _b = new Vector3(), _c = new Vector3(), _dir = new Vector3(), _d2 = new Vector3(), _q = new Quaternion(), _e = new Euler();
@@ -93,6 +96,10 @@ export class World {
   windX = 2; windZ = 1;
   /** enemies each team currently holds a sensor track on (1 Hz); feeds fire missions and the HUD */
   readonly teamSpotted: [Set<Unit>, Set<Unit>] = [new Set(), new Set()];
+  /** AWACS full-theatre sweep active until this sim time (per team) */
+  readonly awacsUntil: [number, number] = [-1, -1];
+  /** tactical support call-ins (FPV, barrage, airstrike) */
+  readonly support = new SupportOps(this);
 
   constructor(readonly map: MapDef, readonly tod: TimeOfDay, seed = 1) {
     this.rng = new Rng(seed);
@@ -136,13 +143,14 @@ export class World {
     }
     // AI with tiered update rates (60 / 30 / 10 Hz)
     for (const u of this.units) {
-      if (!u.alive || u.playerControlled) continue;
+      if (!u.alive || u.playerControlled || u.scripted) continue;
       const d = u.pos.distanceTo(this.focus);
       u.lodTier = d < 1500 ? 0 : d < 4000 ? 1 : 2;
       const period = u.lodTier === 0 ? 1 : u.lodTier === 1 ? 2 : 6;
       u.aiAcc += dt;
       if ((this.tick + u.id) % period === 0) { aiStep(u, u.aiAcc); u.aiAcc = 0; }
     }
+    this.support.step(dt);
     for (const u of this.units) {
       if (u.domain === 'ground') stepGround(u, dt, this);
       else if (u.domain === 'air') stepAir(u, dt, this);
@@ -155,8 +163,9 @@ export class World {
     this.stepDecoys(dt);
     this.stepCapture(dt);
     if (this.tick % 60 === 1) this.updateSpotting();
+    if (this.tick % 30 === 7) this.updateJamming();
     // remove long-dead wrecks (keep a while for visuals)
-    if (this.tick % 60 === 0) this.units = this.units.filter((u) => u.alive || this.time - u.deathTime < 45 || u.isPlayer);
+    if (this.tick % 60 === 0) this.units = this.units.filter((u) => !u.removed && (u.alive || this.time - u.deathTime < 45 || u.isPlayer));
   }
 
   /** Team sensor picture: an enemy is tracked when any friendly unit within 6 km can see it. */
@@ -164,8 +173,11 @@ export class World {
     for (const team of [0, 1] as Team[]) {
       const set = this.teamSpotted[team];
       set.clear();
+      const awacs = this.awacsActive(team);
       for (const e of this.units) {
         if (!e.alive || e.team === team) continue;
+        // an AWACS sweep holds every contact in the theatre, stealth and submerged boats included
+        if (awacs) { set.add(e); continue; }
         for (const a of this.units) {
           if (!a.alive || a.team !== team) continue;
           if (a.pos.distanceToSquared(e.pos) > 6000 * 6000 && !(a.def.radar > 30000 && e.domain !== 'ground')) continue;
@@ -173,6 +185,88 @@ export class World {
         }
       }
     }
+  }
+
+  awacsActive(team: Team) { return this.time < this.awacsUntil[team]; }
+
+  /** Take a unit off the battlefield without a kill (a support jet leaving the area). */
+  remove(u: Unit) {
+    u.removed = true;
+    u.alive = false;
+    u.deathTime = -1e9;
+    this.units = this.units.filter((x) => x !== u);
+    if (u.lock) u.lock = null;
+    for (const x of this.units) if (x.lock === u) x.lock = null;
+  }
+
+  /**
+   * Self-protection jamming picture, 2 Hz: each unit's `jammed` is the strongest enemy jammer acting on its
+   * radar (strength falls off linearly to zero at 25 km). AI aircraft and ships switch their own jammers on
+   * while something is locking or shooting at them.
+   */
+  updateJamming() {
+    for (const u of this.units) {
+      if (!u.alive) continue;
+      if (!u.isPlayer && u.ai && (u.def.ecm ?? 0) > 0) u.ecmOn = u.rwr.lock > 0 || u.rwr.launch > 0 || (u.ecmOn && u.rwr.search > 0);
+    }
+    for (const u of this.units) {
+      u.jammed = 0;
+      if (!u.alive) continue;
+      for (const e of this.units) {
+        if (!e.alive || !e.ecmOn || e.team === u.team) continue;
+        const d = e.pos.distanceTo(u.pos);
+        if (d < 25000) u.jammed = Math.max(u.jammed, (e.def.ecm ?? 0) * (1 - d / 25000));
+      }
+    }
+  }
+
+  /** Effective radar return of a target: a radiating jammer denies range (burn-through inside ~4 km). */
+  radarFactor(t: Unit, d: number): number {
+    if (!t.ecmOn) return 1;
+    const burn = clamp((d - 1500) / 2500, 0, 1);
+    return 1 - 0.5 * (t.def.ecm ?? 0) * burn;
+  }
+
+  /** Whether a smoke screen lies across the line between two points. */
+  smokeBlocks(a: Vector3, b: Vector3) {
+    for (const c of this.smoke) if (distPointSegment(c.pos, a, b) < c.r) return true;
+    return false;
+  }
+
+  /**
+   * A laser rangefinder or designator is on `t`: its laser warning receiver (ground and naval units) gets the
+   * bearing to the emitter.
+   */
+  lase(from: Unit, t: Unit, sec = 1.5) {
+    if (t.domain === 'air' || !t.alive) return;
+    t.rwr.laser = Math.max(t.rwr.laser, sec);
+    t.rwr.laserBearing = Math.atan2(from.pos.x - t.pos.x, from.pos.z - t.pos.z);
+  }
+
+  /** Launch a missile or guided bomb that is not fired from a weapon station (support call-ins). */
+  spawnMissile(owner: Unit, w: WeaponDef, pos: Vector3, vel: Vector3, target: Trackable | null, aimPoint?: Vector3): Missile | null {
+    const spec = w.missile!;
+    const m = this.missiles.acquire();
+    if (!m) return null;
+    m.id = MISSILE_ID++;
+    m.pos.copy(pos);
+    m.prevPos.copy(pos);
+    m.vel.copy(vel);
+    m.spec = spec;
+    m.weapon = w;
+    m.owner = owner;
+    m.team = owner.team;
+    m.target = target;
+    m.time = 0;
+    m.alive = true;
+    m.decoyed = false;
+    m.engaged = 0;
+    m.lost = 0;
+    if (aimPoint) m.aimPoint.copy(aimPoint);
+    else if (target) m.aimPoint.copy(target.pos);
+    else m.aimPoint.copy(pos).addScaledVector(vel, 10);
+    this.bus.emit('missileLaunch', { m });
+    return m;
   }
 
   /** First living carrier of a team (carrier aviation launches from and recovers to it). */
@@ -186,7 +280,8 @@ export class World {
     if (t instanceof Unit) {
       if (!w.targets.includes(t.domain)) return false;
       if (t.submerged()) return !!w.missile?.torpedo;
-      if (w.missile?.seeker === 'arm' && t.def.radar <= 0) return false;
+      // anti-radiation seekers home on radars, and on any jammer that is radiating
+      if (w.missile?.seeker === 'arm' && t.def.radar <= 0 && !t.ecmOn) return false;
     }
     return true;
   }
@@ -424,7 +519,7 @@ export class World {
       // seeker range by signature
       if (spec.seeker === 'radar' || spec.seeker === 'active') {
         if (dom === 'air' || dom === 'naval') {
-          const radarRange = Math.max(u.def.radar, 8000) * Math.pow(Math.max(sig, 0.0001), 0.25);
+          const radarRange = Math.max(u.def.radar, 8000) * Math.pow(Math.max(sig, 0.0001), 0.25) * (t instanceof Unit ? this.radarFactor(t, d) : 1) * (1 - 0.35 * u.jammed);
           if (d > radarRange) return;
         }
       } else if (spec.seeker === 'ir' && dom === 'air') {
@@ -457,7 +552,7 @@ export class World {
     const night = this.isNight() || this.tod === 'storm';
     let range = t.domain === 'air' ? 9000 : t.domain === 'naval' ? 12000 : 3500;
     if (night && !u.hasThermal()) range *= 0.35;
-    if (u.def.radar > 0 && (t.domain === 'air' || t.domain === 'naval')) range = Math.max(range, u.def.radar * Math.pow(t.def.rcs, 0.25));
+    if (u.def.radar > 0 && (t.domain === 'air' || t.domain === 'naval')) range = Math.max(range, u.def.radar * Math.pow(t.def.rcs, 0.25) * this.radarFactor(t, d) * (1 - 0.35 * u.jammed));
     if (d > range) return false;
     // smoke blocks
     for (const s of this.smoke) {
@@ -670,7 +765,9 @@ export class World {
     this.bus.emit('explosion', { pos: pos.clone(), kg, water, air });
     const r = 20 + 6 * Math.cbrt(kg);
     for (const u of this.grid.query(pos.x, pos.z, r + 30)) {
-      if (u === direct && u.domain !== 'air') continue;
+      // a direct hit was already resolved as a penetration (ships take their warhead damage there); against armour a
+      // heavy bomb's blast still wrecks the vehicle it struck
+      if (u === direct && (u.domain === 'naval' || (u.domain === 'ground' && kg < 20))) continue;
       if (!u.alive) continue;
       if (Math.abs(u.pos.y - pos.y) > r + 30) continue;
       const rep = applyBlast(u, pos, kg, this.rng, owner, this.time, label);
@@ -712,6 +809,15 @@ export class World {
         if (tgt instanceof Missile) { m.alive = false; this.bus.emit('explosion', { pos: m.pos.clone(), kg: 1, water: false, air: true }); continue; }
         m.target = null;
       }
+      // a radiating jammer can break a radar seeker's track (less likely inside burn-through range)
+      if (tgt instanceof Unit && tgt.ecmOn && (s.seeker === 'radar' || s.seeker === 'active') && !m.decoyed && (this.tick + m.id) % 30 === 0) {
+        const burn = clamp((m.pos.distanceTo(tgt.pos) - 1500) / 2500, 0, 1);
+        if (this.rng.chance((tgt.def.ecm ?? 0) * 0.035 * burn)) {
+          m.decoyed = true;
+          m.target = null;
+          m.aimPoint.add(_c.set(this.rng.range(-120, 120), this.rng.range(-40, 40), this.rng.range(-120, 120)));
+        }
+      }
       if (s.seeker === 'saclos') {
         // follow shooter's line of sight
         const o = m.owner;
@@ -719,6 +825,10 @@ export class World {
           const dist = m.pos.distanceTo(o.pos) + 60;
           m.aimPoint.copy(o.pos).addScaledVector(o.controls.aim, dist);
           if (o.domain === 'ground') m.aimPoint.y += 2;
+          // a smoke screen across the gunner's line of sight: the beam wanders off the hidden target
+          if (m.target instanceof Unit && this.tick % 6 === 0 && this.smokeBlocks(o.pos, m.target.pos)) m.lost += 0.1;
+          if (m.lost > 0) m.aimPoint.add(_c.set(Math.sin(m.time * 3.1 + m.id) * 30, Math.sin(m.time * 2.3) * 12, Math.cos(m.time * 2.7 + m.id) * 30));
+          if (m.target instanceof Unit && m.target.domain !== 'air') this.lase(o, m.target, 0.5);
         }
       } else if (m.target) {
         m.aimPoint.copy(m.target.pos);
@@ -756,7 +866,7 @@ export class World {
       // guidance
       const tVel = m.target ? m.target.vel : _c.set(0, 0, 0);
       const maxA = s.maxG * 9.81 * (isBomb ? 1 : Math.min(1, speed / (s.torpedo ? 20 : 200)));
-      if (s.seeker === 'saclos' || (s.vls && m.time < 1.2) || (s.topAttack && dist > 250) || (s.seaSkim && dist > 900) || lofting) {
+      if (s.seeker === 'saclos' || (s.vls && m.time < 1.2) || (s.topAttack && dist > 250) || (s.seaSkim && dist > 900) || lofting || s.seeker === 'fpv') {
         // command-to-point pursuit
         _b.subVectors(_a, m.pos).normalize().multiplyScalar(Math.max(speed, 50)).sub(m.vel).multiplyScalar(3);
         _b.y += 9.81 * 0.15;
@@ -826,8 +936,8 @@ export class World {
       }
       const ground = this.terrain.heightAt(m.pos.x, m.pos.z);
       if (!detonate && m.pos.y <= (s.torpedo ? ground : Math.max(ground, 0))) detonate = true;
-      if (!detonate && m.time > (s.range / Math.max(s.speed, s.torpedo ? 15 : 200)) * 1.4 + 6) detonate = true;
-      if (!m.target && s.seeker !== 'saclos' && s.seeker !== 'gps') { m.lost += dt; if (m.lost > 5) detonate = true; }
+      if (!detonate && m.time > (s.endurance ?? (s.range / Math.max(s.speed, s.torpedo ? 15 : 200)) * 1.4 + 6)) detonate = true;
+      if (!m.target && s.seeker !== 'saclos' && s.seeker !== 'gps' && s.seeker !== 'fpv' && !isBomb) { m.lost += dt; if (m.lost > 5) detonate = true; }
       if (!detonate && !isBomb && m.target && !(m.target instanceof Missile) && m.time > 0.5) {
         // lost track if target leaves seeker gimbal
         _b.subVectors(m.target.pos, m.pos).normalize();

@@ -8,6 +8,7 @@ import { TELEGRAPH, TELEGRAPH_LABELS } from '../../sim/vehicles/naval/naval';
 import type { HudButtonPos } from '../../core/SaveSystem';
 import type { Game } from '../../game/Game';
 import { h, clear } from '../dom';
+import { CALL_INS, AWACS_SECONDS, gridRef } from '../../sim/support/Support';
 
 const _v = new THREE.Vector3(), _u = new THREE.Vector3(), _q = new THREE.Quaternion();
 
@@ -42,6 +43,7 @@ export const BUTTONS: BtnSpec[] = [
   { id: 'cycle', label: 'NEXT', dx: 336, dy: 106, anchor: 'br', size: 'sm', when: (u) => u.weaponsInSlot('tertiary').length > 1 },
   { id: 'repair', label: 'FIX', dx: 336, dy: 40, anchor: 'br', size: 'sm', when: (u) => u.domain !== 'air' },
   { id: 'sensor', label: 'IR', dx: 56, dy: 262, anchor: 'br', size: 'sm', when: (u) => u.def.thermal > 0 },
+  { id: 'ecm', label: 'ECM', dx: 336, dy: 180, anchor: 'br', size: 'sm', when: (u) => (u.def.ecm ?? 0) > 0 },
   { id: 'up', label: '▲', dx: 112, dy: 170, anchor: 'bl', size: 'sm', when: isHeli },
   { id: 'down', label: '▼', dx: 112, dy: 112, anchor: 'bl', size: 'sm', when: isHeli },
   // clear of the telegraph slider's order labels
@@ -71,6 +73,12 @@ export class Hud {
   private dmgFlash = 0;
   private mapOpen = false;
   private mapImg: HTMLCanvasElement | null = null;
+  /** map tap places a call-in instead of closing the map */
+  private mapTarget: 'barrage' | null = null;
+  private mapRect = { x: 0, y: 0, S: 1 };
+  private noiseImg: HTMLCanvasElement | null = null;
+  /** right safe-area inset (px), cached at layout time */
+  private sarPx = 0;
   private modal: HTMLElement | null = null;
   private wheelEl: HTMLElement | null = null;
   private editing = false;
@@ -166,6 +174,7 @@ export class Hud {
   private placeButtons() {
     const sc = this.game.app.save.data.settings.hudScale;
     const sar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sar')) || 0;
+    this.sarPx = sar;
     for (const [id, el] of this.btns) {
       const spec = BUTTONS.find((b) => b.id === id)!;
       const p = this.posFor(id);
@@ -261,6 +270,10 @@ export class Hud {
     set('lock', u.lock ? 'UNLOCK' : 'LOCK', '');
     set('zoom', this.game.rig.zoom ? `×${this.game.rig.zoom === 1 ? (u.domain === 'air' && !isHeli(u) ? 1.5 : 4) : 10}` : 'ZOOM', '');
     set('repair', u.controls.repair ? 'STOP' : 'FIX', '');
+    set('ecm', 'ECM', u.ecmOn ? 'ON' : 'OFF');
+    this.btns.get('ecm')?.classList.toggle('active', u.ecmOn);
+    // flying the Switchblade: FIRE detonates
+    if (this.game.fpv) set('fire', 'DET', 'FPV');
     const b = this.btns.get('repair');
     b?.classList.toggle('active', u.controls.repair);
     this.btns.get('lock')?.classList.toggle('active', !!u.lock);
@@ -301,34 +314,46 @@ export class Hud {
   }
 
   // ------------------------------------------------------------------ overlays (DOM)
-  toggleMap() { this.mapOpen = !this.mapOpen; }
+  toggleMap() { this.mapOpen = !this.mapOpen; this.mapTarget = null; }
+  /** Open the tactical map to place a call-in with the next tap. */
+  openMapTarget(kind: 'barrage') { this.mapOpen = true; this.mapTarget = kind; this.closeWheel(); }
 
   openWheel(mode: 'main' | 'swap' = 'main') {
     if (this.wheelEl) { this.closeWheel(); return; }
     const g = this.game;
-    const items: { id?: string; label: string; sub: string; on?: boolean; act: () => void; disabled?: boolean }[] = [];
+    const items: { id?: string; label: string; sub: string; on?: boolean; act: () => void; disabled?: boolean; dim?: boolean }[] = [];
     const doms: Domain[] = ['ground', 'air', 'naval'];
     for (const d of doms) {
+      if (mode === 'main') break; // the hot-swap slots live on the ⇄ wheel; the command wheel carries call-ins
       const u = g.group[d];
       if (!g.setup.group[d] || (d === 'naval' && !g.world.map.hasSea)) continue;
       const alive = !!u && u.alive;
       items.push({ id: `slot-${d}`, label: `${d.toUpperCase()}`, sub: alive ? `${u!.def.short}${u === g.player ? ' · ACTIVE' : ''}` : 'Destroyed', on: u === g.player, disabled: !alive || u === g.player, act: () => g.swapTo(d) });
     }
     if (mode === 'main') {
+      const sup = g.world.support;
+      for (const c of CALL_INS) {
+        const cd = sup.cooldownLeft(0, c.id);
+        const ok = sup.canCall(0, c.id) && !(c.id === 'fpv' && g.player?.domain === 'air');
+        items.push({ id: `call-${c.id}`, label: c.short, sub: cd > 0 ? `${Math.ceil(cd)} s` : `${c.cost} TS`, dim: !ok, act: () => g.callIn(c.id) });
+      }
       items.push({ label: 'CAMERA', sub: g.rig.mode, act: () => g.cycleCamera() });
       items.push({ label: 'SENSOR', sub: g.sensor.toUpperCase(), act: () => g.cycleSensor() });
       items.push({ label: 'MAP', sub: 'Tactical', act: () => this.toggleMap() });
       if (g.player?.lock) items.push({ label: 'UNLOCK', sub: 'Clear target', act: () => g.toggleLock() });
     }
     const ring = h('div', { class: 'ring' });
+    if (items.length > 6) Object.assign(ring.style, { width: 'min(80vh, 340px)', height: 'min(80vh, 340px)' });
     const n = items.length;
+    // a fuller ring spreads its slots wider so neighbours never overlap
+    const rad = n > 6 ? 47 : 38;
     items.forEach((it, i) => {
       const a = (i / n) * Math.PI * 2 - Math.PI / 2;
-      const el = h('button', { class: `slot ${it.on ? 'on' : ''}`, 'data-id': it.id ?? it.label.toLowerCase(), disabled: !!it.disabled, style: { left: `${50 + Math.cos(a) * 38}%`, top: `${50 + Math.sin(a) * 38}%` } }, it.label, h('small', null, it.sub));
+      const el = h('button', { class: `slot ${it.on ? 'on' : ''} ${it.dim ? 'dim' : ''}`, 'data-id': it.id ?? it.label.toLowerCase(), disabled: !!it.disabled, style: { left: `${50 + Math.cos(a) * rad}%`, top: `${50 + Math.sin(a) * rad}%` } }, it.label, h('small', null, it.sub));
       el.addEventListener('click', (e) => { e.stopPropagation(); this.closeWheel(); it.act(); });
       ring.appendChild(el);
     });
-    ring.appendChild(h('div', { class: 'center' }, mode === 'swap' ? 'HOT-SWAP' : 'COMMAND'));
+    ring.appendChild(h('div', { class: 'center' }, mode === 'swap' ? 'HOT-SWAP' : h('span', null, 'TACTICAL', h('b', { class: 'ts' }, `${Math.floor(g.world.support.score[0])} TS`))));
     this.wheelEl = h('div', { class: 'wheel' }, ring);
     this.wheelEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); if (e.target === this.wheelEl) this.closeWheel(); });
     this.root.appendChild(this.wheelEl);
@@ -456,12 +481,15 @@ export class Hud {
     const sat = 8;
     ctx.font = '600 12px "Roboto Condensed", "Arial Narrow", sans-serif';
     ctx.textBaseline = 'middle';
-    if (g.rig.mode === 'scope' && p.alive) this.drawScope(ctx, W, H);
+    if (g.rig.mode === 'scope' && p.alive && !g.fpv) this.drawScope(ctx, W, H);
     this.drawMarkers(ctx, W, H);
-    if (p.alive) {
+    this.drawDesignation(ctx);
+    if (g.fpv) this.drawFpv(ctx, W, H);
+    else if (p.alive) {
       if (isJet(p) && g.rig.mode !== 'orbit') this.drawFlightHud(ctx, W, H, p);
       this.drawCrosshair(ctx, W, H, p);
     }
+    if (p.alive && p.jammed > 0.05 && (p.def.radar > 0 || p.domain === 'air')) this.drawJamming(ctx, W, H, p.jammed);
     this.drawTop(ctx, W, sat);
     this.drawMinimap(ctx, 10, sat + 2, 104, p);
     // with a throttle/telegraph slider on the left edge, the text column moves right of its labels
@@ -471,10 +499,12 @@ export class Hud {
     this.drawFeed(ctx, lx, y + 6);
     this.drawWeapons(ctx, W, H, p);
     this.drawWarnings(ctx, W, H, p);
+    this.drawSupport(ctx, W);
     this.drawEvents(ctx, W, H, dt);
     this.updateTutorial();
     if (g.hitcam.active && g.hitcam.info) this.drawHitcamFrame(ctx);
     if (this.mapOpen) this.drawMap(ctx, W, H);
+    if (g.fpvLost > 0) this.drawSignalLost(ctx, W, H, g.fpvLost);
     if (this.dmgFlash > 0) {
       this.dmgFlash -= dt;
       const gr = ctx.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, H * 0.9);
@@ -849,6 +879,12 @@ export class Hud {
         ctx.stroke();
       }
     }
+    if (r.laser > 0) {
+      ctx.strokeStyle = '#ffb020';
+      ctx.lineWidth = 3;
+      const a0 = -Math.PI / 2 - (r.laserBearing - head);
+      ctx.beginPath(); ctx.arc(cx, cy, R - 6, a0 - 0.2, a0 + 0.2); ctx.stroke();
+    }
     ctx.strokeStyle = 'rgba(120,150,170,0.5)';
     ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
@@ -971,7 +1007,10 @@ export class Hud {
     const r = p.rwr;
     if (r.launch > 0) warns.push([p.domain === 'naval' ? 'VAMPIRE · MISSILE INBOUND' : 'MISSILE LAUNCH', '#ff3b4e']);
     else if (r.lock > 0) warns.push(['RADAR LOCK', '#ffb020']);
-    if (r.laser > 0) warns.push(['LASER WARNING', '#ffb020']);
+    if (r.laser > 0) warns.push([p.domain === 'ground' && p.smokeCharges > 0 ? 'LASER WARNING · SMOKE' : 'LASER WARNING', '#ffb020']);
+    for (const sh of g.world.support.shells) {
+      if (sh.team !== p.team && sh.impact.distanceToSquared(p.pos) < 300 * 300) { warns.push(['INCOMING ARTILLERY · MOVE', '#ff3b4e']); break; }
+    }
     if (isJet(p)) {
       if (p.stalled) warns.push(['STALL', '#ff3b4e']);
       const agl = p.pos.y - g.world.terrain.surfaceAt(p.pos.x, p.pos.z);
@@ -987,6 +1026,168 @@ export class Hud {
     ctx.textAlign = 'center';
     ctx.font = '800 15px "Roboto Condensed", sans-serif';
     warns.slice(0, 2).forEach(([t, c], i) => { ctx.fillStyle = c; ctx.fillText(t, W / 2, H * 0.64 + i * 18); });
+    // laser warning receiver: chevron around the crosshair pointing at the emitter
+    if (r.laser > 0) {
+      const a = -(r.laserBearing - g.rig.yaw) - Math.PI / 2;
+      const R = Math.min(W, H) * 0.2;
+      const cx = W / 2 + Math.cos(a) * R, cy = H / 2 + Math.sin(a) * R;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(a + Math.PI / 2);
+      ctx.fillStyle = '#ffb020';
+      ctx.beginPath(); ctx.moveTo(0, -12); ctx.lineTo(10, 6); ctx.lineTo(0, 1); ctx.lineTo(-10, 6); ctx.closePath(); ctx.fill();
+      ctx.restore();
+      ctx.font = '700 10px "Roboto Condensed", sans-serif';
+      ctx.fillStyle = '#ffb020';
+      ctx.fillText('LWR', cx, cy + 16);
+    }
+  }
+
+  /** Tactical Score and the state of running call-ins, under the top-right buttons. */
+  private drawSupport(ctx: CanvasRenderingContext2D, W: number) {
+    const g = this.game;
+    const sup = g.world.support;
+    const x = W - 14 - this.sarPx;
+    let y = 74;
+    ctx.textAlign = 'right';
+    ctx.font = '700 13px "Roboto Mono", monospace';
+    const ready = CALL_INS.some((c) => sup.canCall(0, c.id));
+    ctx.fillStyle = ready ? '#38f27a' : '#dfe8ee';
+    ctx.fillText(`TS ${Math.floor(sup.score[0])}`, x, y);
+    ctx.font = '600 11px "Roboto Condensed", sans-serif';
+    const line = (t: string, c: string) => { y += 15; ctx.fillStyle = c; ctx.fillText(t, x, y); };
+    const w = g.world;
+    if (w.awacsActive(0)) line(`AWACS ${Math.ceil(w.awacsUntil[0] - w.time)} s / ${AWACS_SECONDS}`, '#4fb3ff');
+    if (w.awacsActive(1)) line('ENEMY AWACS · EXPOSED', '#ff3b4e');
+    for (const r of sup.strikes) {
+      if (r.team !== 0) continue;
+      const d = r.jet.alive ? Math.hypot(r.jet.pos.x - r.point.x, r.jet.pos.z - r.point.z) : 0;
+      line(r.phase === 'ingress' ? `${r.jet.def.short} INBOUND ${(d / 1000).toFixed(1)} km · LASE` : r.bomb?.alive ? 'BOMB AWAY · HOLD LASER' : `${r.jet.def.short} EGRESS`, '#ffb020');
+    }
+    const ours = sup.shells.filter((s) => s.team === 0);
+    if (ours.length) line(`ARTY ${ours.length} RDS · ${gridRef(w, ours[0].impact.x, ours[0].impact.z)}`, '#4fb3ff');
+    if (g.player?.ecmOn) line('ECM RADIATING', '#ffb020');
+  }
+
+  /** Box on the target an airstrike is lased onto. */
+  private drawDesignation(ctx: CanvasRenderingContext2D) {
+    const g = this.game;
+    const pt = { x: 0, y: 0 };
+    for (const r of g.world.support.strikes) {
+      if (r.team !== 0) continue;
+      _v.copy(r.target?.alive ? r.target.pos : r.point);
+      if (!this.project(_v, pt)) continue;
+      const s = 14 + Math.sin(this.time * 8) * 2;
+      ctx.strokeStyle = '#ffb020';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y - s); ctx.lineTo(pt.x + s, pt.y); ctx.lineTo(pt.x, pt.y + s); ctx.lineTo(pt.x - s, pt.y); ctx.closePath();
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.font = '700 10px "Roboto Condensed", sans-serif';
+      ctx.fillStyle = '#ffb020';
+      ctx.fillText('LASER', pt.x, pt.y - s - 8);
+    }
+  }
+
+  /** Cached 128 px tile of grey noise for video static. */
+  private noise() {
+    if (!this.noiseImg) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      const x = c.getContext('2d')!;
+      const img = x.createImageData(128, 128);
+      for (let i = 0; i < img.data.length; i += 4) {
+        const v = Math.random() * 255;
+        img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+        img.data[i + 3] = 255;
+      }
+      x.putImageData(img, 0, 0);
+      this.noiseImg = c;
+    }
+    return this.noiseImg;
+  }
+
+  private staticFill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, alpha: number) {
+    const pat = ctx.createPattern(this.noise(), 'repeat');
+    if (!pat) return;
+    const ox = Math.floor(Math.random() * 128), oy = Math.floor(Math.random() * 128);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(-ox, -oy);
+    ctx.fillStyle = pat;
+    ctx.fillRect(x + ox, y + oy, w, h);
+    ctx.restore();
+  }
+
+  /** Switchblade nose-camera telemetry: grain, scanlines, reticle and flight data. */
+  private drawFpv(ctx: CanvasRenderingContext2D, W: number, H: number) {
+    const g = this.game;
+    const m = g.fpv!;
+    const p = g.player!;
+    // grainy low-bandwidth video: static grows with range from the operator (datalink margin)
+    const range = m.pos.distanceTo(p.pos);
+    const link = clamp(1 - range / 9000, 0.05, 1);
+    this.staticFill(ctx, 0, 0, W, H, 0.1 + (1 - link) * 0.25);
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    for (let yy = (this.time * 40) % 4; yy < H; yy += 4) ctx.fillRect(0, yy, W, 1);
+    const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.85);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, 'rgba(0,0,0,0.55)');
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, W, H);
+    // reticle
+    const cx = W / 2, cy = H / 2;
+    ctx.strokeStyle = 'rgba(230,255,230,0.9)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(cx - 26, cy); ctx.lineTo(cx - 8, cy); ctx.moveTo(cx + 8, cy); ctx.lineTo(cx + 26, cy);
+    ctx.moveTo(cx, cy - 26); ctx.lineTo(cx, cy - 8); ctx.moveTo(cx, cy + 8); ctx.lineTo(cx, cy + 26);
+    ctx.stroke();
+    ctx.strokeRect(cx - 40, cy - 30, 80, 60);
+    // telemetry
+    const agl = m.pos.y - g.world.terrain.surfaceAt(m.pos.x, m.pos.z);
+    const left = Math.max(0, (m.spec.endurance ?? 45) - m.time);
+    const tgtRange = g.rig.aimDist < 4999 ? `${Math.round(g.rig.aimDist)} m` : '----';
+    ctx.font = '600 12px "Roboto Mono", monospace';
+    ctx.fillStyle = 'rgba(230,255,230,0.92)';
+    ctx.textAlign = 'left';
+    const tx = 150, ty = H * 0.34;
+    ctx.fillText('SWITCHBLADE 600', tx, ty);
+    ctx.fillText(`LINK ${Math.round(link * 100)}%`, tx, ty + 16);
+    ctx.fillText(`ALT  ${Math.round(agl)} m`, tx, ty + 32);
+    ctx.fillText(`SPD  ${Math.round(m.vel.length())} m/s`, tx, ty + 48);
+    ctx.fillText(`RNG  ${tgtRange}`, tx, ty + 64);
+    ctx.fillStyle = left < 10 ? '#ff3b4e' : 'rgba(230,255,230,0.92)';
+    ctx.fillText(`BATT ${left.toFixed(0)} s`, tx, ty + 80);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(230,255,230,0.8)';
+    ctx.fillText('DRAG TO STEER · FIRE TO DETONATE · ⇄ TO ABORT', W / 2, 62);
+    if (agl < 60 && m.vel.y < -8) { ctx.fillStyle = '#ffb020'; ctx.fillText('TERMINAL', cx, cy + 46); }
+  }
+
+  private drawSignalLost(ctx: CanvasRenderingContext2D, W: number, H: number, t: number) {
+    const a = clamp(t / 0.9, 0, 1);
+    this.staticFill(ctx, 0, 0, W, H, 0.85 * a);
+    ctx.globalAlpha = a;
+    ctx.textAlign = 'center';
+    ctx.font = '800 22px "Roboto Mono", monospace';
+    ctx.fillStyle = '#e6ffe6';
+    ctx.fillText('SIGNAL LOST', W / 2, H / 2);
+    ctx.globalAlpha = 1;
+  }
+
+  /** Enemy jamming: noise bands across the display, stronger as the jammer closes. */
+  private drawJamming(ctx: CanvasRenderingContext2D, W: number, H: number, level: number) {
+    const bands = 2 + Math.floor(level * 4);
+    for (let i = 0; i < bands; i++) {
+      const y = ((this.time * 90 + i * 137) % (H + 40)) - 20;
+      this.staticFill(ctx, 0, y, W, 6 + level * 18, 0.12 + level * 0.25);
+    }
+    ctx.textAlign = 'center';
+    ctx.font = '700 11px "Roboto Condensed", sans-serif';
+    ctx.fillStyle = '#ffb020';
+    if (Math.sin(this.time * 7) > 0) ctx.fillText(`JAMMED ${Math.round(level * 100)}% · RADAR RANGE DEGRADED`, W / 2, H * 0.64 + 40);
   }
 
   private drawEvents(ctx: CanvasRenderingContext2D, W: number, H: number, dt: number) {
@@ -1099,6 +1300,7 @@ export class Hud {
     this.mapImg ??= this.buildMapImage();
     const S = Math.min(H - 70, W * 0.6);
     const x = (W - S) / 2, y = (H - S) / 2 + 10;
+    this.mapRect = { x, y, S };
     ctx.fillStyle = 'rgba(5,8,10,0.6)';
     ctx.fillRect(0, 0, W, H);
     ctx.imageSmoothingEnabled = true;
@@ -1110,6 +1312,22 @@ export class Hud {
     // grid
     ctx.strokeStyle = 'rgba(223,232,238,0.08)';
     for (let i = 1; i < 8; i++) { ctx.beginPath(); ctx.moveTo(x + (S * i) / 8, y); ctx.lineTo(x + (S * i) / 8, y + S); ctx.moveTo(x, y + (S * i) / 8); ctx.lineTo(x + S, y + (S * i) / 8); ctx.stroke(); }
+    // grid references (used in radio calls)
+    ctx.fillStyle = 'rgba(223,232,238,0.45)';
+    ctx.font = '600 10px "Roboto Mono", monospace';
+    ctx.textAlign = 'center';
+    for (let i = 0; i < 8; i++) {
+      ctx.fillText('ABCDEFGH'[i], x + (S * (i + 0.5)) / 8, y + 7);
+      ctx.fillText(String(i + 1), x + 6, y + (S * (i + 0.5)) / 8);
+    }
+    // artillery on the way: our rounds in blue, enemy rounds in red
+    const shells = g.world.support.shells;
+    for (const sh of shells) {
+      const [sx, sy] = toS(sh.impact.x, sh.impact.z);
+      ctx.strokeStyle = sh.team === 0 ? 'rgba(79,179,255,0.8)' : 'rgba(255,59,78,0.9)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(sx, sy, 3, 0, Math.PI * 2); ctx.stroke();
+    }
     for (const pt of g.world.points) {
       const [sx, sy] = toS(pt.x, pt.z);
       ctx.strokeStyle = pt.owner === 0 ? '#4fb3ff' : pt.owner === 1 ? '#ff3b4e' : '#dfe8ee';
@@ -1135,12 +1353,34 @@ export class Hud {
     ctx.fillStyle = '#dfe8ee';
     ctx.textAlign = 'center';
     ctx.font = '600 12px "Roboto Condensed", sans-serif';
-    ctx.fillText(`${g.world.map.name.toUpperCase()} · TAP MAP TO CLOSE`, W / 2, y - 12);
+    if (this.mapTarget) {
+      // inside the map's top edge: the strip above it is shared with the top-right buttons on narrow phones
+      ctx.fillStyle = 'rgba(5,8,10,0.75)';
+      ctx.fillRect(x, y + 14, S, 22);
+      ctx.fillStyle = Math.sin(this.time * 6) > 0 ? '#ffb020' : '#dfe8ee';
+      ctx.font = '800 12px "Roboto Condensed", sans-serif';
+      ctx.fillText('TAP A GRID: 155 mm BARRAGE · TAP OUTSIDE TO CANCEL', W / 2, y + 25);
+    } else ctx.fillText(`${g.world.map.name.toUpperCase()} · TAP MAP TO CLOSE`, W / 2, y - 12);
     _q.identity();
   }
 
-  /** Closes the map on tap (the HUD canvas itself has no pointer events). */
-  handleMapTap() { if (this.mapOpen) { this.mapOpen = false; return true; } return false; }
+  /**
+   * A tap while the map is open (the HUD canvas itself has no pointer events): places a pending call-in when the
+   * tap lands on the map, otherwise closes the map.
+   */
+  handleMapTap(x: number, y: number) {
+    if (!this.mapOpen) return false;
+    const r = this.mapRect;
+    if (this.mapTarget && x >= r.x && x <= r.x + r.S && y >= r.y && y <= r.y + r.S) {
+      const half = this.game.world.map.half;
+      const wx = half - ((x - r.x) / r.S) * half * 2;
+      const wz = half - ((y - r.y) / r.S) * half * 2;
+      this.game.placeBarrage(wx, wz);
+    } else if (this.mapTarget) this.game.app.toast('Barrage cancelled');
+    this.mapOpen = false;
+    this.mapTarget = null;
+    return true;
+  }
 
   // ------------------------------------------------------------------ boot camp card
   private updateTutorial() {

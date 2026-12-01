@@ -45,6 +45,8 @@ export interface VehicleDef {
   };
   naval?: { draft: number; displacement: number; compartments: number; rudder: number };
   radar: number; // radar detection range vs 1 m^2 RCS target (m); 0 = none
+  /** self-protection jammer strength 0..1 (ECM pod / internal suite); 0 or absent = none */
+  ecm?: number;
   thermal: 1 | 2 | 3; // optics generation
   rcs: number; // m^2 radar cross section
   ir: number; // relative IR signature
@@ -178,7 +180,7 @@ export const VEHICLES: VehicleDef[] = [
     armor: { front: face(10, 10), side: face(8, 8), rear: face(8, 8), top: face(8, 8), bottom: face(8, 8) },
     mounts: [{ weapon: 'gau22', ammo: 180, slot: 'primary' }, { weapon: 'aim120d', ammo: 4, slot: 'secondary' }, { weapon: 'gbu39', ammo: 4, slot: 'tertiary' }],
     air: { stall: 70, thrust: 11, abThrust: 19, pitchRate: 1.3, rollRate: 3.2, yawRate: 0.4, vectoring: 0, drag: 0.00022 },
-    radar: 70000, thermal: 3, rcs: 0.005, ir: 1.0, aps: 0, smoke: 0, countermeasures: 24, crew: 1, blowout: false, autoloader: false, cost: 9000, rank: 3,
+    ecm: 0.6, radar: 70000, thermal: 3, rcs: 0.005, ir: 1.0, aps: 0, smoke: 0, countermeasures: 24, crew: 1, blowout: false, autoloader: false, cost: 9000, rank: 3,
     desc: 'Stealth multirole with an internal bay: AIM-120D for BVR and GBU-39 small diameter bombs for precision strikes. Hard to lock on radar.',
   },
   {
@@ -187,7 +189,7 @@ export const VEHICLES: VehicleDef[] = [
     armor: { front: face(10, 10), side: face(8, 8), rear: face(8, 8), top: face(8, 8), bottom: face(8, 8) },
     mounts: [{ weapon: 'm61', ammo: 480, slot: 'primary' }, { weapon: 'aim120d', ammo: 6, slot: 'secondary' }, { weapon: 'aim9x', ammo: 2, slot: 'tertiary' }],
     air: { stall: 65, thrust: 14, abThrust: 24, pitchRate: 1.6, rollRate: 3.5, yawRate: 0.5, vectoring: 2, drag: 0.0002 },
-    radar: 80000, thermal: 3, rcs: 0.0002, ir: 1.0, aps: 0, smoke: 0, countermeasures: 24, crew: 1, blowout: false, autoloader: false, cost: 14000, rank: 4,
+    ecm: 0.5, radar: 80000, thermal: 3, rcs: 0.0002, ir: 1.0, aps: 0, smoke: 0, countermeasures: 24, crew: 1, blowout: false, autoloader: false, cost: 14000, rank: 4,
     desc: 'Supercruising air-superiority fighter with 2D thrust vectoring. Six AMRAAMs and two high off-boresight AIM-9X.',
   },
   {
@@ -196,7 +198,7 @@ export const VEHICLES: VehicleDef[] = [
     armor: { front: face(10, 10), side: face(8, 8), rear: face(8, 8), top: face(8, 8), bottom: face(8, 8) },
     mounts: [{ weapon: 'gsh301', ammo: 150, slot: 'primary' }, { weapon: 'r77m', ammo: 4, slot: 'secondary' }, { weapon: 'r74m2', ammo: 2, slot: 'tertiary' }, { weapon: 'kh38', ammo: 2, slot: 'tertiary' }],
     air: { stall: 60, thrust: 14, abThrust: 23, pitchRate: 1.7, rollRate: 3.4, yawRate: 0.7, vectoring: 3, drag: 0.00021 },
-    radar: 75000, thermal: 3, rcs: 0.1, ir: 1.2, aps: 0, smoke: 0, countermeasures: 24, crew: 1, blowout: false, autoloader: false, cost: 12000, rank: 4,
+    ecm: 0.65, radar: 75000, thermal: 3, rcs: 0.1, ir: 1.2, aps: 0, smoke: 0, countermeasures: 24, crew: 1, blowout: false, autoloader: false, cost: 12000, rank: 4,
     desc: '3D thrust vectoring for post-stall turns. R-77M BVR, R-74M2 dogfight missiles and Kh-38 standoff strike.',
   },
   {
@@ -205,7 +207,7 @@ export const VEHICLES: VehicleDef[] = [
     armor: { front: face(10, 10), side: face(8, 8), rear: face(8, 8), top: face(8, 8), bottom: face(8, 8) },
     mounts: [{ weapon: 'bk27', ammo: 150, slot: 'primary' }, { weapon: 'meteor', ammo: 4, slot: 'secondary' }, { weapon: 'brimstone', ammo: 6, slot: 'tertiary' }, { weapon: 'iris', ammo: 2, slot: 'tertiary' }],
     air: { stall: 62, thrust: 13, abThrust: 22, pitchRate: 1.6, rollRate: 3.8, yawRate: 0.45, vectoring: 0, drag: 0.00021 },
-    radar: 70000, thermal: 2, rcs: 0.5, ir: 1.1, aps: 0, smoke: 0, countermeasures: 24, crew: 1, blowout: false, autoloader: false, cost: 7000, rank: 2,
+    ecm: 0.7, radar: 70000, thermal: 2, rcs: 0.5, ir: 1.1, aps: 0, smoke: 0, countermeasures: 24, crew: 1, blowout: false, autoloader: false, cost: 7000, rank: 2,
     desc: 'Canard-delta with superb sustained turn. Meteor ramjet BVR missiles and Brimstone fire-and-forget anti-armor salvos.',
   },
   {
@@ -214,7 +216,7 @@ export const VEHICLES: VehicleDef[] = [
     armor: { front: face(25, 25), side: face(15, 15), rear: face(10, 10), top: face(10, 10), bottom: face(30, 30) },
     mounts: [{ weapon: 'gau8', ammo: 1150, slot: 'primary' }, { weapon: 'maverick', ammo: 4, slot: 'secondary' }, { weapon: 'jdam', ammo: 2, slot: 'tertiary' }, { weapon: 'aim9x', ammo: 2, slot: 'tertiary' }],
     air: { stall: 45, thrust: 5, abThrust: 5, pitchRate: 1.1, rollRate: 2.2, yawRate: 0.5, vectoring: 0, drag: 0.0004 },
-    radar: 0, thermal: 3, rcs: 15, ir: 0.8, aps: 0, smoke: 0, countermeasures: 30, crew: 1, blowout: false, autoloader: false, cost: 4000, rank: 1,
+    ecm: 0.45, radar: 0, thermal: 3, rcs: 15, ir: 0.8, aps: 0, smoke: 0, countermeasures: 30, crew: 1, blowout: false, autoloader: false, cost: 4000, rank: 1,
     desc: 'Titanium-tubbed tank hunter. The GAU-8 punches through tank roofs and shreds boats. Mavericks and JDAMs for everything else.',
   },
   {
@@ -224,7 +226,7 @@ export const VEHICLES: VehicleDef[] = [
     mounts: [{ weapon: 'm230', ammo: 1200, slot: 'primary' }, { weapon: 'hellfire', ammo: 16, slot: 'secondary' }, { weapon: 'stinger', ammo: 4, slot: 'tertiary' }],
     turret: { yawRate: 2.0, pitchRate: 1.5, minPitch: -60, maxPitch: 11, height: -1.2 },
     air: { stall: 0, thrust: 0, abThrust: 0, pitchRate: 1.0, rollRate: 1.4, yawRate: 1.3, vectoring: 0, drag: 0.004, heli: true, maxClimb: 12 },
-    radar: 8000, thermal: 3, rcs: 6, ir: 0.9, aps: 0, smoke: 0, countermeasures: 30, crew: 2, blowout: false, autoloader: false, cost: 5000, rank: 2,
+    ecm: 0.35, radar: 8000, thermal: 3, rcs: 6, ir: 0.9, aps: 0, smoke: 0, countermeasures: 30, crew: 2, blowout: false, autoloader: false, cost: 5000, rank: 2,
     desc: 'Mast-mounted Longbow radar lets you peek over ridges. Chin 30 mm slaved to your sight and sixteen fire-and-forget Hellfires.',
   },
   {
@@ -233,7 +235,7 @@ export const VEHICLES: VehicleDef[] = [
     armor: { front: face(10, 10), side: face(8, 8), rear: face(8, 8), top: face(8, 8), bottom: face(8, 8) },
     mounts: [{ weapon: 'm61', ammo: 412, slot: 'primary' }, { weapon: 'aim120d', ammo: 4, slot: 'secondary' }, { weapon: 'aargm', ammo: 2, slot: 'tertiary' }, { weapon: 'aim9x', ammo: 2, slot: 'tertiary' }],
     air: { stall: 58, thrust: 11, abThrust: 20, pitchRate: 1.5, rollRate: 3.3, yawRate: 0.5, vectoring: 0, drag: 0.00023, carrier: true },
-    radar: 75000, thermal: 2, rcs: 1, ir: 1.2, aps: 0, smoke: 0, countermeasures: 30, crew: 1, blowout: false, autoloader: false, cost: 8000, rank: 3,
+    ecm: 0.75, radar: 75000, thermal: 2, rcs: 1, ir: 1.2, aps: 0, smoke: 0, countermeasures: 30, crew: 1, blowout: false, autoloader: false, cost: 8000, rank: 3,
     desc: 'Carrier-borne strike fighter. AARGM-ER homes on radar emitters, so SAM and SPAA radars become targets. Launches by catapult when a carrier is in the fleet.',
   },
   {
@@ -251,7 +253,7 @@ export const VEHICLES: VehicleDef[] = [
     armor: { front: face(8, 8), side: face(8, 8), rear: face(8, 8), top: face(8, 8), bottom: face(8, 8) },
     mounts: [{ weapon: 'jdam', ammo: 8, slot: 'primary' }, { weapon: 'gbu39', ammo: 16, slot: 'secondary' }],
     air: { stall: 70, thrust: 7, abThrust: 7, pitchRate: 0.55, rollRate: 1.1, yawRate: 0.25, vectoring: 0, drag: 0.00011 },
-    radar: 60000, thermal: 3, rcs: 0.0001, ir: 0.6, aps: 0, smoke: 0, countermeasures: 30, crew: 2, blowout: false, autoloader: false, cost: 16000, rank: 5,
+    ecm: 0.8, radar: 60000, thermal: 3, rcs: 0.0001, ir: 0.6, aps: 0, smoke: 0, countermeasures: 30, crew: 2, blowout: false, autoloader: false, cost: 16000, rank: 5,
     desc: 'Flying-wing penetrator with the smallest radar signature in the sky. Level-bombs from high altitude: eight 2,000 lb JDAMs and sixteen SDBs per sortie.',
   },
   {
@@ -261,7 +263,7 @@ export const VEHICLES: VehicleDef[] = [
     mounts: [{ weapon: '2a42', ammo: 460, slot: 'primary' }, { weapon: 'vikhr', ammo: 12, slot: 'secondary' }, { weapon: 'igla', ammo: 4, slot: 'tertiary' }],
     turret: { yawRate: 0.6, pitchRate: 0.8, minPitch: -37, maxPitch: 3, height: -0.9 },
     air: { stall: 0, thrust: 0, abThrust: 0, pitchRate: 1.0, rollRate: 1.5, yawRate: 1.6, vectoring: 0, drag: 0.004, heli: true, maxClimb: 15, coaxial: true },
-    radar: 15000, thermal: 3, rcs: 7, ir: 1.0, aps: 0, smoke: 0, countermeasures: 32, crew: 2, blowout: false, autoloader: false, cost: 5500, rank: 3,
+    ecm: 0.4, radar: 15000, thermal: 3, rcs: 7, ir: 1.0, aps: 0, smoke: 0, countermeasures: 32, crew: 2, blowout: false, autoloader: false, cost: 5500, rank: 3,
     desc: 'Coaxial rotors give it no tail rotor to lose and a flat, fast turn. Twelve laser-beam-riding Vikhr missiles reach out to 8 km; armoured side-by-side cockpit.',
   },
   // ======================= NAVAL =======================
@@ -272,7 +274,7 @@ export const VEHICLES: VehicleDef[] = [
     mounts: [{ weapon: 'mk45', ammo: 600, slot: 'primary' }, { weapon: 'harpoon', ammo: 8, slot: 'secondary' }, { weapon: 'sm6', ammo: 24, slot: 'tertiary' }, { weapon: 'mk54', ammo: 6, slot: 'tertiary' }, { weapon: 'phalanx', ammo: 3000, slot: 'ciws' }],
     turret: { yawRate: 0.5, pitchRate: 0.35, minPitch: -10, maxPitch: 65, height: 6 },
     naval: { draft: 9.3, displacement: 9700, compartments: 6, rudder: 0.06 },
-    radar: 160000, thermal: 3, rcs: 400, ir: 2.5, aps: 0, smoke: 0, countermeasures: 12, crew: 300, blowout: false, autoloader: true, cost: 10000, rank: 3,
+    ecm: 0.6, radar: 160000, thermal: 3, rcs: 400, ir: 2.5, aps: 0, smoke: 0, countermeasures: 12, crew: 300, blowout: false, autoloader: true, cost: 10000, rank: 3,
     desc: 'AEGIS with SPY-6 radar: an SM-6 umbrella against aircraft and missiles, Harpoons for surface warfare, 5-inch gun and dual Phalanx.',
   },
   {
@@ -292,7 +294,7 @@ export const VEHICLES: VehicleDef[] = [
     mounts: [{ weapon: 'h130', ammo: 600, slot: 'primary' }, { weapon: 'yj18', ammo: 16, slot: 'secondary' }, { weapon: 'hhq9', ammo: 32, slot: 'tertiary' }, { weapon: 'yu7', ammo: 6, slot: 'tertiary' }, { weapon: 'ciws30', ammo: 3000, slot: 'ciws' }],
     turret: { yawRate: 0.5, pitchRate: 0.35, minPitch: -10, maxPitch: 65, height: 7 },
     naval: { draft: 6.6, displacement: 13000, compartments: 7, rudder: 0.05 },
-    radar: 170000, thermal: 3, rcs: 500, ir: 2.8, aps: 0, smoke: 0, countermeasures: 12, crew: 300, blowout: false, autoloader: true, cost: 15000, rank: 4,
+    ecm: 0.6, radar: 170000, thermal: 3, rcs: 500, ir: 2.8, aps: 0, smoke: 0, countermeasures: 12, crew: 300, blowout: false, autoloader: true, cost: 15000, rank: 4,
     desc: '112 VLS cells: massive supersonic anti-ship salvos and a long-range fleet SAM umbrella, backed by a 130 mm gun.',
   },
   {
@@ -330,7 +332,7 @@ export const VEHICLES: VehicleDef[] = [
     armor: { front: face(40, 40), side: face(40, 40), rear: face(40, 40), top: face(35, 35), bottom: face(40, 40) },
     mounts: [{ weapon: 'ram', ammo: 21, slot: 'primary' }, { weapon: 'essm', ammo: 32, slot: 'secondary' }, { weapon: 'phalanx', ammo: 3000, slot: 'ciws' }],
     naval: { draft: 12, displacement: 100000, compartments: 10, rudder: 0.02 },
-    radar: 150000, thermal: 3, rcs: 3000, ir: 4, aps: 0, smoke: 0, countermeasures: 16, crew: 4500, blowout: false, autoloader: true, cost: 20000, rank: 5,
+    ecm: 0.5, radar: 150000, thermal: 3, rcs: 3000, ir: 4, aps: 0, smoke: 0, countermeasures: 16, crew: 4500, blowout: false, autoloader: true, cost: 20000, rank: 5,
     desc: 'A floating airbase. While it sails, friendly carrier jets launch from its EMALS catapults and trap on its arresting wires to rearm. ESSM, RAM and Phalanx defend it.',
   },
 ];

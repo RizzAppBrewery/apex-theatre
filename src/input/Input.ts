@@ -46,6 +46,8 @@ export class Input {
   constructor(readonly surface: HTMLElement) {
     surface.style.touchAction = 'none';
     surface.addEventListener('pointerdown', this.onDown, { passive: false });
+    // the HUD root is pointer-transparent, so touches on open battlefield land on the WebGL canvas underneath
+    window.addEventListener('pointerdown', this.onViewDown, { passive: false });
     window.addEventListener('pointermove', this.onMove, { passive: false });
     window.addEventListener('pointerup', this.onUp);
     window.addEventListener('pointercancel', this.onUp);
@@ -60,6 +62,7 @@ export class Input {
 
   dispose() {
     this.surface.removeEventListener('pointerdown', this.onDown);
+    window.removeEventListener('pointerdown', this.onViewDown);
     window.removeEventListener('pointermove', this.onMove);
     window.removeEventListener('pointerup', this.onUp);
     window.removeEventListener('pointercancel', this.onUp);
@@ -95,19 +98,26 @@ export class Input {
   wasPressed(id: string) { return this.pressed.has(id); }
   isHeld(id: string) { return this.held.has(id) || this.keyHeld(id); }
 
+  /** Touches on the 3D view itself (a canvas outside the HUD root): stick, aim and taps. Buttons and menus are not canvases. */
+  private onViewDown = (e: PointerEvent) => {
+    const t = e.target as HTMLElement | null;
+    if (t && t.tagName === 'CANVAS' && !this.surface.contains(t)) this.onDown(e);
+  };
+
   private onDown = (e: PointerEvent) => {
     if (!this.enabled) return;
     if (e.pointerType === 'touch' || e.pointerType === 'pen') {
       this.touchMode = true;
       e.preventDefault();
       const w = window.innerWidth;
-      this.tapStart.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() });
+      // event timestamps, not handler time: a long frame between down and up must not turn a tap into a hold
+      this.tapStart.set(e.pointerId, { x: e.clientX, y: e.clientY, t: e.timeStamp });
       if (e.clientX < w * 0.42 && !this.stick.active) {
         Object.assign(this.stick, { active: true, id: e.pointerId, ox: e.clientX, oy: e.clientY, x: 0, y: 0 });
         this.stickStart = performance.now();
       } else if (this.aimId < 0) {
         this.aimId = e.pointerId;
-        this.aimLast = { x: e.clientX, y: e.clientY, t: performance.now() };
+        this.aimLast = { x: e.clientX, y: e.clientY, t: e.timeStamp };
       }
     } else if (e.pointerType === 'mouse') {
       if (e.button === 0) { this.held.add('fire'); this.pressed.add('fire'); }
@@ -132,7 +142,7 @@ export class Input {
       this.stick.y = -dy / R;
       e.preventDefault();
     } else if (e.pointerId === this.aimId) {
-      const now = performance.now();
+      const now = e.timeStamp; // event time: a janky frame must not read as a slow drag
       const dx = e.clientX - this.aimLast.x, dy = e.clientY - this.aimLast.y;
       const dt = Math.max(1, now - this.aimLast.t) / 1000;
       const sp = Math.hypot(dx, dy) / dt;
@@ -150,7 +160,7 @@ export class Input {
     const ts = this.tapStart.get(e.pointerId);
     if (ts) {
       this.tapStart.delete(e.pointerId);
-      if (performance.now() - ts.t < 260 && Math.hypot(e.clientX - ts.x, e.clientY - ts.y) < 14) this.taps.push({ x: e.clientX, y: e.clientY });
+      if (e.timeStamp - ts.t < 260 && Math.hypot(e.clientX - ts.x, e.clientY - ts.y) < 14) this.taps.push({ x: e.clientX, y: e.clientY });
     }
     if (e.pointerId === this.stick.id) {
       // swipe up quickly on the stick = cruise lock
@@ -172,7 +182,7 @@ export class Input {
 
   private static KEYMAP: Record<string, string> = {
     Space: 'fire', KeyQ: 'fire2', KeyE: 'fire3', KeyF: 'cm', KeyG: 'smoke', KeyR: 'repair', KeyV: 'zoom', KeyT: 'sensor',
-    KeyL: 'lock', ShiftLeft: 'boost', ControlLeft: 'brake', KeyX: 'cycle', KeyH: 'swap', KeyC: 'camera', KeyB: 'shell', Escape: 'pause', KeyM: 'map', KeyZ: 'down', KeyY: 'wheel', KeyN: 'dive', KeyU: 'surface',
+    KeyL: 'lock', ShiftLeft: 'boost', ControlLeft: 'brake', KeyX: 'cycle', KeyH: 'swap', KeyC: 'camera', KeyB: 'shell', Escape: 'pause', KeyM: 'map', KeyZ: 'down', KeyY: 'wheel', KeyN: 'dive', KeyU: 'surface', KeyJ: 'ecm', Digit7: 'call-fpv', Digit8: 'call-awacs', Digit9: 'call-barrage', Digit0: 'call-strike',
   };
   private onKey = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement)?.tagName === 'INPUT') return;

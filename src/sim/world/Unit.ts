@@ -92,7 +92,7 @@ export class Unit implements Trackable {
   lock: Trackable | null = null;
   lockTime = 0;
   /** threat warnings (seconds remaining) */
-  rwr = { search: 0, lock: 0, launch: 0, laser: 0, bearing: 0 };
+  rwr = { search: 0, lock: 0, launch: 0, laser: 0, bearing: 0, laserBearing: 0 };
   isPlayer = false;
   playerControlled = false;
   lodTier: 0 | 1 | 2 = 0;
@@ -128,6 +128,15 @@ export class Unit implements Trackable {
   carrier: Unit | null = null;
   /** jet on final approach to a carrier: terrain-floor safety is relaxed so it can descend to the deck */
   landing = false;
+  // tactical support / electronic warfare
+  /** driven by a support script (strike run) instead of the AI; not part of the ticket pool */
+  scripted = false;
+  /** taken off the battlefield without dying (support jet left the area) */
+  removed = false;
+  /** self-protection jammer radiating (def.ecm > 0) */
+  ecmOn = false;
+  /** strongest enemy jamming on this unit's radar, 0..1 (updated at 2 Hz) */
+  jammed = 0;
 
   constructor(readonly def: VehicleDef, readonly team: Team) {
     this.domain = def.branch;

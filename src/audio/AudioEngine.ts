@@ -221,6 +221,56 @@ export class AudioEngine {
     else this.burst(pos, { f0: 1500, f1: 200, dur: 0.3, gain: 0.25 * Math.min(2.5, caliber / 30), ref: 20 });
   }
 
+  /**
+   * Incoming artillery: the falling shell's whistle, a descending tone with a Doppler-like dive in pitch over
+   * the last seconds before impact, plus air-rush noise.
+   */
+  whistle(pos: THREE.Vector3, eta: number) {
+    if (!this.ctx) return;
+    const d = pos.distanceTo(this.listener);
+    if (d > 1500) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const dur = Math.max(0.6, eta);
+    const out = this.spatial(pos, 80);
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    const f0 = 1500 + Math.random() * 400;
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(f0 * 0.42, t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.22, t + dur * 0.8);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.05);
+    o.connect(g).connect(out);
+    o.start(t); o.stop(t + dur + 0.1);
+    const n = this.noiseSrc();
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 3;
+    bp.frequency.setValueAtTime(3200, t); bp.frequency.exponentialRampToValueAtTime(900, t + dur);
+    const ng = ctx.createGain(); ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(0.12, t + dur * 0.9); ng.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.05);
+    n.connect(bp).connect(ng).connect(out);
+    n.start(t); n.stop(t + dur + 0.1);
+  }
+
+  private jamNode: { src: AudioBufferSourceNode; g: GainNode } | null = null;
+  /** Radio/radar static while the player is being jammed (0 = off). */
+  jamStatic(level: number) {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    if (!this.jamNode) {
+      if (level <= 0.02) return;
+      const src = this.noiseSrc();
+      const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 1800;
+      const g = ctx.createGain(); g.gain.value = 0;
+      src.connect(hp).connect(g).connect(this.sfx);
+      src.start();
+      this.jamNode = { src, g };
+    }
+    // crackling: the gain flickers with the jamming strength
+    const v = level <= 0.02 ? 0 : (0.03 + level * 0.07) * (0.5 + Math.random());
+    this.jamNode.g.gain.setTargetAtTime(v, ctx.currentTime, 0.03);
+  }
+
   /** Small UI / cockpit tones. */
   beep(freq: number, dur = 0.08, gain = 0.25, type: OscillatorType = 'square') {
     if (!this.ctx) return;
@@ -388,6 +438,7 @@ export class AudioEngine {
     if (this.ctx) for (const l of this.loops.values()) l.src.forEach((s) => { try { s.stop(); } catch { /* */ } });
     this.loops.clear();
     if (this.music) { this.music.nodes.forEach((n) => n.stop()); this.music = null; }
+    if (this.jamNode) { try { this.jamNode.src.stop(); } catch { /* already stopped */ } this.jamNode = null; }
   }
 }
 

@@ -91,7 +91,7 @@ button { font-family: var(--font); }
 /* radial tactical wheel */
 .wheel { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; background: rgba(5, 8, 10, 0.45); pointer-events: auto; }
 .wheel .ring { position: relative; width: min(64vh, 340px); height: min(64vh, 340px); border-radius: 50%; border: 1px solid var(--line); background: rgba(12,18,24,0.6); }
-.wheel .slot { position: absolute; width: 104px; min-height: 60px; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; justify-content: center;
+.wheel .slot { position: absolute; width: 96px; min-height: 56px; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; justify-content: center;
   border: 1px solid var(--line); background: rgba(20,27,36,0.9); border-radius: 8px; color: var(--text); font-size: 13px; letter-spacing: 1px; padding: 6px; }
 .wheel .slot.on { border-color: var(--green); background: rgba(56,242,122,0.18); }
 .wheel .slot small { color: var(--muted); font-size: 10px; }
@@ -143,6 +143,8 @@ select.sel, input.txt, textarea.io { background: rgba(255,255,255,0.05); color: 
 textarea.io { width: 100%; font-family: var(--mono); font-size: 11px; user-select: text; -webkit-user-select: text; }
 input.txt { width: 140px; text-transform: uppercase; user-select: text; -webkit-user-select: text; }
 .wheel .slot:disabled { opacity: 0.4; }
+.wheel .slot.dim { opacity: 0.55; border-style: dashed; }
+.wheel .center .ts { display: block; margin-top: 4px; color: var(--green); font: 700 15px 'Roboto Mono', monospace; letter-spacing: 0; }
 .modal .panel .mbtn { width: 100%; }
 .toast { display: none; }
 @media (max-height: 430px) {

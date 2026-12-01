@@ -111,30 +111,24 @@ async function overlaps(page) {
     const st = pngStats(await page.screenshot({ path: `${OUT}/e2e-battle.png`, timeout: 90000 }));
     ok('battle: WebGL scene renders non-blank pixels', st.std > 10 && st.colors > 60, `std ${st.std.toFixed(1)} colors ${st.colors}`);
     const before = await page.evaluate(() => __apex.game.player.pos.toArray());
-    // virtual stick: touch on the left third and drag up
-    await page.evaluate(() => {
-      const hud = document.getElementById('hud');
-      const ev = (t, x, y) => new PointerEvent(t, { pointerId: 11, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true, isPrimary: true });
-      hud.dispatchEvent(ev('pointerdown', 160, 300));
-      window.dispatchEvent(ev('pointermove', 160, 250));
-      window.dispatchEvent(ev('pointermove', 160, 220));
-    });
+    // virtual stick: a real touch (browser hit-testing, not a synthetic event on the HUD) on the left third, dragged up
+    const touch = await page.context().newCDPSession(page);
+    const tp = (x, y, id) => ({ x, y, id, radiusX: 4, radiusY: 4, force: 1 });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [tp(160, 300, 1)] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [tp(160, 250, 1)] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [tp(160, 220, 1)] });
     await page.waitForTimeout(1200);
     const thr = await page.evaluate(() => __apex.game.player.controls.throttle);
     await page.evaluate(() => __apex.game.advance(4));
     const after = await page.evaluate(() => __apex.game.player.pos.toArray());
-    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, pointerType: 'touch', clientX: 160, clientY: 220, bubbles: true })));
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     const moved = Math.hypot(after[0] - before[0], after[2] - before[2]);
     ok('touch: left stick drives the vehicle', thr > 0.5 && moved > 5, `throttle ${thr.toFixed(2)} moved ${moved.toFixed(1)} m`);
     // aim drag on the right side turns the camera
     const yaw0 = await page.evaluate(() => __apex.game.rig.yaw);
-    await page.evaluate(() => {
-      const hud = document.getElementById('hud');
-      const ev = (t, x, y) => new PointerEvent(t, { pointerId: 12, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true });
-      hud.dispatchEvent(ev('pointerdown', 560, 180));
-      for (let i = 1; i <= 6; i++) window.dispatchEvent(ev('pointermove', 560 + i * 15, 180));
-      window.dispatchEvent(ev('pointerup', 650, 180));
-    });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [tp(560, 180, 2)] });
+    for (let i = 1; i <= 6; i++) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [tp(560 + i * 15, 180, 2)] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await page.waitForTimeout(600);
     const yaw1 = await page.evaluate(() => __apex.game.rig.yaw);
     ok('touch: right-side drag aims the camera', Math.abs(yaw1 - yaw0) > 0.05, `Δyaw ${(yaw1 - yaw0).toFixed(3)} rad`);
@@ -420,6 +414,73 @@ async function overlaps(page) {
     await page.evaluate(() => __apex.game.advance(12));
     await page.screenshot({ path: `${OUT}/e2e-hud-submarine.png` });
     await page.evaluate(() => { const d = __apex.save.data; d.selected.naval = 'visby'; __apex.save.save(); });
+    await page.close();
+  }
+
+  // ---------------------------------------------------------------- 5c. tactical call-ins: wheel, FPV, AWACS, barrage, airstrike, ECM
+  {
+    const page = await newPage(915, 412);
+    await startBattle(page, 'Combined Arms Ops');
+    await page.evaluate(() => { __apex.game.world.support.score[0] = 2000; });
+    await page.locator('#hud .hud-top-right [data-id="wheel"]').tap();
+    const slots = await page.evaluate(() => [...document.querySelectorAll('#hud .wheel .slot')].map((e) => e.dataset.id));
+    ok('call-ins: command wheel offers FPV, AWACS, ARTY and STRIKE', ['call-fpv', 'call-awacs', 'call-barrage', 'call-strike'].every((id) => slots.includes(id)), slots.join(' '));
+    const wr = await page.evaluate(() => {
+      const rs = [...document.querySelectorAll('#hud .wheel .slot')].map((e) => [e.dataset.id, e.getBoundingClientRect()]);
+      const bad = [];
+      for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) { const a = rs[i][1], c = rs[j][1]; if (a.left < c.right - 1 && c.left < a.right - 1 && a.top < c.bottom - 1 && c.top < a.bottom - 1) bad.push(`${rs[i][0]}×${rs[j][0]}`); }
+      return { bad, off: rs.filter(([, x]) => x.top < 0 || x.bottom > innerHeight).map(([id]) => id), small: rs.filter(([, x]) => x.height < 52).map(([id]) => id) };
+    });
+    ok('call-ins: wheel slots do not overlap and are ≥ 52 px', !wr.bad.length && !wr.off.length && !wr.small.length, JSON.stringify(wr));
+    await page.screenshot({ path: `${OUT}/e2e-callin-wheel.png` });
+    // Switchblade from the tank: first-person telemetry view, FIRE detonates
+    await page.locator('#hud .wheel [data-id="call-fpv"]').tap();
+    await page.waitForTimeout(400);
+    const f0 = await page.evaluate(() => ({ fpv: !!__apex.game.fpv, mode: __apex.game.rig.mode, fire: document.querySelector('#hud [data-id="fire"] .bl').textContent }));
+    ok('FPV: Switchblade launches into the nose-camera view', f0.fpv && f0.mode === 'fpv' && f0.fire === 'DET', JSON.stringify(f0));
+    await page.evaluate(() => __apex.game.advance(3));
+    const alt = await page.evaluate(() => { const m = __apex.game.fpv; return m ? m.pos.y - __apex.game.world.terrain.surfaceAt(m.pos.x, m.pos.z) : -1; });
+    await page.screenshot({ path: `${OUT}/e2e-fpv.png` });
+    ok('FPV: the drone climbs out under operator control', alt > 15, `${alt.toFixed(0)} m AGL`);
+    await page.locator('#hud [data-id="fire"]').tap();
+    await page.waitForTimeout(300);
+    const f1 = await page.evaluate(() => ({ fpv: !!__apex.game.fpv, lost: __apex.game.fpvLost, mode: __apex.game.rig.mode }));
+    ok('FPV: FIRE detonates and the view returns to the tank', !f1.fpv && f1.mode !== 'fpv', JSON.stringify(f1));
+    // AWACS sweep puts every enemy on the picture
+    const before = await page.evaluate(() => __apex.game.spotted.size);
+    await page.evaluate(() => __apex.game.callIn('awacs'));
+    await page.evaluate(() => __apex.game.advance(1.2));
+    const after = await page.evaluate(() => ({ n: __apex.game.spotted.size, enemies: __apex.game.world.units.filter((u) => u.alive && u.team === 1).length }));
+    ok('AWACS: every enemy contact is shown', after.n === after.enemies && after.n >= before, `${before} → ${after.n} of ${after.enemies}`);
+    // barrage: map targeting mode, tap a grid
+    await page.evaluate(() => __apex.game.callIn('barrage'));
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${OUT}/e2e-barrage-map.png` });
+    await page.touchscreen.tap(915 / 2 + 30, 412 / 2 + 10);
+    await page.waitForTimeout(300);
+    const sh = await page.evaluate(() => __apex.game.world.support.shells.length);
+    ok('barrage: tapping the map fires twelve rounds', sh === 12, `${sh} rounds`);
+    // airstrike on the target under the crosshair
+    const st = await page.evaluate(() => {
+      const g = __apex.game;
+      const p = g.player;
+      const foe = g.world.units.filter((u) => u.alive && u.team === 1 && u.domain === 'ground').sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
+      if (foe) g.aimAt(foe.pos);
+      g.rig.update(p, g.world, 0, 0);
+      g.callIn('strike');
+      const r = g.world.support.strikes[0];
+      return { n: g.world.support.strikes.length, jet: r ? r.jet.def.id : '', scripted: r ? r.jet.scripted : false };
+    });
+    ok('airstrike: a scripted A-10C or F-35A is inbound on the lased target', st.n === 1 && st.scripted && (st.jet === 'a10c' || st.jet === 'f35a'), JSON.stringify(st));
+    // ECM on the A-10C
+    await page.evaluate(() => __apex.game.swapTo('air'));
+    await page.waitForTimeout(500);
+    // (the AI may already have had the pod radiating when we took the jet, so check that the button flips it)
+    const was = await page.evaluate(() => __apex.game.player.ecmOn);
+    await page.locator('#hud [data-id="ecm"]').tap();
+    await page.waitForTimeout(200);
+    const ecm = await page.evaluate(() => { const p = __apex.game.player; return { on: p.ecmOn, id: p.def.id, sub: document.querySelector('#hud [data-id="ecm"] .bs').textContent }; });
+    ok('ECM: the jammer button toggles the A-10C pod', ecm.id === 'a10c' && ecm.on === !was, `${was ? 'ON' : 'OFF'} → ${JSON.stringify(ecm)}`);
     await page.close();
   }
 

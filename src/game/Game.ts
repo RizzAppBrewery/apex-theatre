@@ -19,6 +19,7 @@ import { audio } from '../audio/AudioEngine';
 import { Hud } from '../ui/hud/Hud';
 import { BootCamp } from './BootCamp';
 import { launchFromCarrier } from '../sim/vehicles/naval/carrier';
+import { CALL_IN_BY_ID, type CallInId } from '../sim/support/Support';
 import type { AppLike, BattleResult, BattleSetup } from './types';
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _d = new THREE.Vector3(), _m = new THREE.Vector3();
@@ -71,6 +72,12 @@ export class Game {
   private lastRwr = 0;
   private time0 = performance.now();
   private flickY = 0;
+  /** operator-flown loitering munition (first-person view while set) */
+  fpv: Missile | null = null;
+  /** seconds of "signal lost" static after the FPV link ends */
+  fpvLost = 0;
+  private lwrLatch = false;
+  private fpvSaved = { yaw: 0, pitch: 0 };
 
   constructor(readonly app: AppLike, readonly setup: BattleSetup) {
     const map = MAP_BY_ID[setup.map];
@@ -102,7 +109,7 @@ export class Game {
       const u = this.spawnGroupUnit(dom, VEHICLE_BY_ID[id]);
       if (u) this.group[dom] = u;
     }
-    if (range) { this.setupRange(); for (const u of Object.values(this.group)) if (u) u.holdFire = true; }
+    if (range) { this.setupRange(); for (const u of Object.values(this.group)) if (u) u.holdFire = true; this.world.support.aiEnabled = false; }
     else this.director!.deploy();
     const first = this.group[setup.start] ?? Object.values(this.group)[0];
     this.hud = new Hud(this);
@@ -145,6 +152,7 @@ export class Game {
 
   // ------------------------------------------------------------------ control / hot-swap
   takeControl(u: Unit, initial = false) {
+    if (this.fpv) this.endFpv(true);
     const prev = this.player;
     if (prev && prev !== u) {
       prev.isPlayer = false;
@@ -309,7 +317,7 @@ export class Game {
       }),
       b.on('missileLaunch', ({ m }) => {
         if (near(m.pos, 6000)) audio.shot('missile', m.pos, m.owner?.id ?? 0, 0);
-        if (m.owner === this.player) this.app.haptic('medium');
+        if (m.owner === this.player && m.weapon.id !== 'excalibur') this.app.haptic('medium');
         if (m.target === this.player) this.app.haptic('warning');
       }),
       b.on('explosion', ({ pos, kg, water }) => {
@@ -320,6 +328,7 @@ export class Game {
         this.shake = Math.max(this.shake, s);
       }),
       b.on('impact', ({ pos, kind, caliber }) => { if (near(pos, 2500)) audio.impact(pos, kind, caliber); }),
+      b.on('incoming', ({ pos, eta }) => { if (near(pos, 1500)) audio.whistle(pos, eta); }),
       b.on('radio', ({ text, team, tone }) => { if (team !== 1) this.pushFeed(text, tone); }),
       b.on('report', (rep) => {
         if (rep.attacker === this.player && rep.unit.team !== this.player?.team) {
@@ -501,6 +510,10 @@ export class Game {
       inp.endFrame();
       return;
     }
+    // tactical call-ins and electronic warfare (keyboard shortcuts; touch goes through the command wheel / ECM button)
+    for (const id of ['fpv', 'awacs', 'barrage', 'strike'] as CallInId[]) if (inp.wasPressed(`call-${id}`)) this.callIn(id);
+    if (inp.wasPressed('ecm')) this.toggleEcm();
+    if (this.fpv) { this.fpvInput(dt); inp.endFrame(); return; }
     const c = p.controls;
     const mv = inp.move();
     const s = this.app.save.data.settings;
@@ -532,7 +545,7 @@ export class Game {
     if (inp.wasPressed('repair')) { c.repair = !c.repair; this.app.toast(c.repair ? (p.domain === 'naval' ? 'Damage control teams deployed' : 'Repairing: stay stopped') : 'Repair cancelled'); }
     // tap-to-lock on markers
     for (const t of inp.taps) {
-      if (this.hud.handleMapTap()) break;
+      if (this.hud.handleMapTap(t.x, t.y)) break;
       const hit = this.hud.markerAt(t.x, t.y);
       if (hit) this.toggleLock(hit);
     }
@@ -588,6 +601,124 @@ export class Game {
       }
     }
     inp.endFrame();
+  }
+
+  /** Flying the Switchblade: drag (or the stick) steers the nose camera, any FIRE button detonates. */
+  private fpvInput(dt: number) {
+    const inp = this.input;
+    const p = this.player!;
+    const m = this.fpv!;
+    this.rig.addAim(inp.aimYaw, inp.aimPitch, null);
+    const mv = inp.move();
+    if (Math.abs(mv.x) > 0.1) this.rig.yaw = wrapAngle(this.rig.yaw - mv.x * dt * 1.4);
+    if (Math.abs(mv.y) > 0.1) this.rig.pitch = clamp(this.rig.pitch + mv.y * dt * 1.0, -1.35, 1.2);
+    const c = p.controls;
+    c.throttle = 0;
+    c.steer = 0;
+    c.fire[0] = c.fire[1] = c.fire[2] = false;
+    if (inp.wasPressed('fire') || inp.wasPressed('fire2') || inp.wasPressed('fire3')) this.world.support.detonateFpv(m);
+    if (inp.wasPressed('swap') || inp.wasPressed('camera')) this.endFpv(true);
+    for (const t of inp.taps) if (this.hud.handleMapTap(t.x, t.y)) break;
+  }
+
+  /** Leave the drone's camera (optionally blowing it up) and hand the view back to the vehicle. */
+  endFpv(detonate: boolean) {
+    const m = this.fpv;
+    if (!m) return;
+    if (detonate && m.alive) this.world.support.detonateFpv(m);
+    this.fpv = null;
+    this.fpvLost = 0.9;
+    const p = this.player;
+    if (p) {
+      this.rig.reset(p);
+      this.rig.yaw = this.fpvSaved.yaw;
+      this.rig.pitch = this.fpvSaved.pitch;
+    }
+    this.hud.refreshLabels();
+  }
+
+  /**
+   * Spend Tactical Score on a support call-in. FPV launches at once, AWACS sweeps at once, the barrage asks for a
+   * map tap, and the airstrike takes the target (or ground spot) under the crosshair as the laser designation.
+   */
+  callIn(id: CallInId) {
+    const p = this.player;
+    const sup = this.world.support;
+    const def = CALL_IN_BY_ID[id];
+    if (!p || !p.alive || this.ended) return;
+    if (!sup.ready(0, id)) { this.app.toast(`${def.name} ready in ${Math.ceil(sup.cooldownLeft(0, id))} s`); return; }
+    if (!sup.affordable(0, id)) { this.app.toast(`${def.name} needs ${def.cost} TS · you have ${Math.floor(sup.score[0])}`); audio.beep(220, 0.12, 0.15); return; }
+    switch (id) {
+      case 'fpv': {
+        if (p.domain === 'air') { this.app.toast('Launch the Switchblade from a tank or a boat'); return; }
+        if (this.fpv) return;
+        const m = sup.launchFpv(p);
+        if (!m) { this.app.toast('Launcher busy'); return; }
+        this.fpvSaved = { yaw: this.rig.yaw, pitch: this.rig.pitch };
+        this.fpv = m;
+        this.fpvLost = 0;
+        this.rig.zoom = 0;
+        this.rig.pitch = 0.18;
+        audio.voice('Switchblade away', 1);
+        this.app.haptic('medium');
+        break;
+      }
+      case 'awacs':
+        if (sup.awacs(0)) { this.teamSpotTimer = 0; audio.voice('AWACS on station', 1); this.hud.flashText('AWACS SWEEP', '#4fb3ff'); }
+        break;
+      case 'barrage':
+        this.hud.openMapTarget('barrage');
+        this.app.toast('Tap the map to place the 155 mm barrage');
+        break;
+      case 'strike': {
+        const d = this.designate();
+        if (!d) { this.app.toast('Put the crosshair on a target or on open ground within 8 km'); audio.beep(220, 0.12, 0.15); return; }
+        if (sup.strike(p, d.unit, d.point)) {
+          audio.voice('Strike inbound, keep the laser on', 1);
+          this.hud.flashText(d.unit ? `LASING ${d.unit.def.short.toUpperCase()}` : 'LASING SPOT', '#ffb020');
+        }
+        break;
+      }
+    }
+    this.hud.refreshLabels();
+  }
+
+  /** Barrage placed from the tactical map. */
+  placeBarrage(x: number, z: number): boolean {
+    const p = this.player;
+    if (!p || !p.alive) return false;
+    const ok = this.world.support.barrage(p, x, z);
+    if (ok) { audio.voice('Shot, over', 1); this.app.haptic('medium'); }
+    else this.app.toast('Barrage not available');
+    return ok;
+  }
+
+  /** Laser designation for an airstrike: the locked or crosshair target, else the ground under the crosshair. */
+  designate(): { unit: Unit | null; point: THREE.Vector3 } | null {
+    const p = this.player;
+    if (!p) return null;
+    const w = this.world;
+    const lk = p.lock;
+    if (lk && !(lk instanceof Missile) && lk.alive && (lk as Unit).team !== p.team && (lk as Unit).domain !== 'air') return { unit: lk as Unit, point: lk.pos.clone() };
+    const ap = this.rig.aimPoint;
+    if (this.rig.aimDist >= 4999 || ap.distanceTo(p.pos) > 8000) return null;
+    let best: Unit | null = null, bd = Infinity;
+    for (const u of w.units) {
+      if (!u.alive || u.team === p.team || u.domain === 'air') continue;
+      const d = u.pos.distanceTo(ap);
+      if (d < Math.max(u.def.dims[0], u.def.dims[2]) * 0.6 + 10 && d < bd) { bd = d; best = u; }
+    }
+    return { unit: best, point: best ? best.pos.clone() : ap.clone() };
+  }
+
+  toggleEcm() {
+    const p = this.player;
+    if (!p || !p.alive) return;
+    if (!(p.def.ecm ?? 0)) { this.app.toast('No jammer fitted'); return; }
+    p.ecmOn = !p.ecmOn;
+    this.app.toast(p.ecmOn ? 'ECM ON · enemy radar locks degraded · you are radiating' : 'ECM OFF');
+    audio.beep(p.ecmOn ? 1100 : 600, 0.06, 0.15);
+    this.hud.refreshLabels();
   }
 
   setTelegraph(i: number) {
@@ -661,6 +792,16 @@ export class Game {
         this.lastRwr = lvl;
       }
       if (p.domain === 'air' && !p.def.air?.heli && p.stalled) audio.voice('Stall', 4);
+      // laser warning receiver: voice + haptic on a new warning, thermal smoke if auto-smoke is on
+      if (r.laser > 0 && !this.lwrLatch) {
+        this.lwrLatch = true;
+        audio.voice('Laser warning', 2);
+        this.app.haptic('warning');
+        if (p.domain === 'ground' && this.app.save.data.settings.autoSmoke && p.smokeCharges > 0 && p.smokeCooldown <= 0) {
+          p.controls.smoke = true;
+          this.pushFeed('LWR: thermal smoke deployed', 'info');
+        }
+      } else if (r.laser <= 0) this.lwrLatch = false;
       if (p.fire > 0 && p.fire < dt * 1.5) audio.voice('Fire on board', 3);
     }
     if (p && !p.alive) {
@@ -728,6 +869,8 @@ export class Game {
         if (!u.alive || u === p) continue;
         if (u.team === p.team) { if (u.pos.distanceToSquared(p.pos) < 6000 * 6000) this.visible.add(u); continue; }
         if (p.alive && w.canSee(p, u)) this.visible.add(u);
+        // the drone's camera sees what is in front of it
+        else if (this.fpv && u.pos.distanceToSquared(this.fpv.pos) < 2000 * 2000 && w.terrain.los(this.fpv.pos.x, this.fpv.pos.y, this.fpv.pos.z, u.pos.x, u.pos.y + 1.5, u.pos.z)) this.visible.add(u);
       }
     }
     this.teamSpotTimer -= real;
@@ -735,8 +878,10 @@ export class Game {
       this.teamSpotTimer = 1;
       this.spotted.clear();
       const allies = w.units.filter((u) => u.alive && u.team === 0);
+      const awacs = w.awacsActive(0);
       for (const e of w.units) {
         if (!e.alive || e.team === 0) continue;
+        if (awacs) { this.spotted.add(e); continue; }
         for (const a of allies) { if (a.pos.distanceToSquared(e.pos) < 4500 * 4500 && w.canSee(a, e)) { this.spotted.add(e); break; } }
       }
     }
@@ -751,10 +896,14 @@ export class Game {
       } else if (this.seekerTarget) { this.seekerTarget = null; audio.warn(null); }
     }
     // camera
-    if (p) {
-      const focus = p.alive ? p : p;
+    if (this.fpv && !this.fpv.alive) this.endFpv(false);
+    this.fpvLost = Math.max(0, this.fpvLost - real);
+    if (p && this.fpv) {
+      w.support.steerFpv(this.fpv, this.rig.dir(_d));
+      this.rig.updateFpv(this.fpv, w, p, real);
+    } else if (p) {
       if (!p.alive && this.deadTimer > 0.4) this.rig.mode = 'orbit';
-      this.rig.update(focus, w, real, this.shake * (this.app.save.data.settings.cinematic ? 1 : 0.4));
+      this.rig.update(p, w, real, this.shake * (this.app.save.data.settings.cinematic ? 1 : 0.4));
     }
     this.shake = Math.max(0, this.shake - real * 2.5);
     this.lockFlash = Math.max(0, this.lockFlash - real);
@@ -763,6 +912,7 @@ export class Game {
     if (p && p.alive) audio.updateEngine(p.domain === 'naval' ? Math.abs(TELEGRAPH[this.telegraph]) : p.domain === 'air' ? (p.def.air?.heli ? 0.6 + Math.abs(p.controls.collective) * 0.3 : p.throttle) : Math.abs(p.controls.throttle), p.controls.afterburner, Math.abs(p.speed));
     else audio.updateEngine(0, false, 0);
     audio.musicUpdate(this.intensity(), real);
+    audio.jamStatic(p && p.alive && !this.paused && (p.def.radar > 0 || p.domain === 'air') ? p.jammed : 0);
     audio.update();
     // render (hide own hull inside the gunner sight; jets keep the cockpit-less chase view)
     this.scene.units.hideId = p && this.rig.mode === 'scope' ? p.id : -1;
