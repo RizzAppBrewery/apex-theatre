@@ -1,0 +1,397 @@
+import { Vector3 } from 'three';
+import { clamp, wrapAngle, Rng } from '../../core/math';
+import type { Unit, WeaponState, Trackable } from '../world/Unit';
+import { Missile, type World } from '../world/World';
+import { leadSolution } from '../ballistics/guidance';
+import { SHELLS } from '../../data/weapons';
+
+export type Skill = 'recruit' | 'veteran' | 'ace';
+const SKILL = {
+  recruit: { aimErr: 0.012, react: 1.6, fireCone: 0.025, cmChance: 0.35 },
+  veteran: { aimErr: 0.006, react: 0.9, fireCone: 0.015, cmChance: 0.65 },
+  ace: { aimErr: 0.0025, react: 0.45, fireCone: 0.01, cmChance: 0.9 },
+};
+
+export interface AIState {
+  target: Trackable | null;
+  retarget: number;
+  waypoint: Vector3;
+  wpTimer: number;
+  evade: number;
+  evadeDir: Vector3;
+  missileTimer: number;
+  ciwsHold: number;
+  aimNoise: Vector3;
+  orbit: number;
+  stuck: number;
+  lastPos: Vector3;
+  reverse: number;
+  role: 'cap' | 'strike' | 'assault' | 'defend';
+  holdPos: Vector3 | null;
+}
+
+const _a = new Vector3(), _b = new Vector3(), _c = new Vector3(), _lead = new Vector3();
+
+export class AIController {
+  rng: Rng;
+  constructor(readonly world: World, public skill: Skill = 'veteran', seed = 7) {
+    this.rng = new Rng(seed);
+  }
+
+  init(u: Unit) {
+    const s: AIState = {
+      target: null, retarget: this.rng.range(0, 1), waypoint: u.pos.clone(), wpTimer: 0, evade: 0, evadeDir: new Vector3(),
+      missileTimer: this.rng.range(2, 6), ciwsHold: 0, aimNoise: new Vector3(), orbit: this.rng.range(0, Math.PI * 2), stuck: 0,
+      lastPos: u.pos.clone(), reverse: 0,
+      role: u.def.cls === 'fighter' ? (u.weapons.some((w) => w.def.targets.includes('ground') && w.def.kind !== 'auto') && this.rng.chance(0.35) ? 'strike' : 'cap') : u.def.cls === 'attacker' || u.def.cls === 'heli' ? 'strike' : 'assault',
+      holdPos: null,
+    };
+    u.ai = s;
+    return s;
+  }
+
+  step = (u: Unit, dt: number) => {
+    const s: AIState = u.ai ?? this.init(u);
+    const sk = SKILL[this.skill];
+    s.retarget -= dt;
+    s.missileTimer -= dt;
+    s.evade -= dt;
+    if (s.target && (!s.target.alive || (s.target as any).team === u.team)) s.target = null;
+    if (s.retarget <= 0) {
+      s.retarget = sk.react + this.rng.range(0, 0.8);
+      s.target = this.pickTarget(u);
+      s.aimNoise.set(this.rng.range(-1, 1), this.rng.range(-1, 1), this.rng.range(-1, 1)).multiplyScalar(sk.aimErr);
+    }
+    // defensive reactions
+    if (u.rwr.launch > 0 && s.evade <= 0) {
+      if (this.rng.chance(sk.cmChance)) u.controls.countermeasure = true;
+      if (u.domain === 'ground' && u.smokeCharges > 0 && this.rng.chance(sk.cmChance * 0.6)) u.controls.smoke = true;
+      s.evade = 3.5;
+      s.evadeDir.set(this.rng.range(-1, 1), this.rng.chance(0.5) ? -0.4 : 0.2, this.rng.range(-1, 1)).normalize();
+    }
+    if (u.domain === 'ground') this.ground(u, s, dt);
+    else if (u.domain === 'air') { if (u.def.air?.heli) this.heli(u, s, dt); else this.jet(u, s, dt); }
+    else this.naval(u, s, dt);
+  };
+
+  // ---------------------------------------------------------------- targeting
+  private canEngage(u: Unit, t: Unit) {
+    return u.weapons.some((w) => w.ammo > 0 && w.def.targets.includes(t.domain) && u.pos.distanceTo(t.pos) < w.def.range * 1.1);
+  }
+
+  pickTarget(u: Unit): Trackable | null {
+    const w = this.world;
+    let best: Trackable | null = null, bestScore = Infinity;
+    const cls = u.def.cls;
+    // air-defense units prioritise inbound missiles against friendlies
+    if ((cls === 'spaa' || cls === 'destroyer' || cls === 'cruiser') && u.weapons.some((x) => x.def.missile?.seeker && x.def.targets.includes('air') && x.ammo > 0)) {
+      for (let i = 0; i < w.missiles.count; i++) {
+        const m = w.missiles.items[i];
+        if (!m.alive || m.team === u.team || m.weapon.kind === 'bomb' || m.engaged >= (m.spec.explosive > 50 ? 2 : 1)) continue;
+        const d = m.pos.distanceTo(u.pos);
+        if (d < 9000 && d > 600 && m.target && (m.target as Unit).team === u.team) {
+          const score = d * 0.3;
+          if (score < bestScore) { bestScore = score; best = m; }
+        }
+      }
+      if (best) return best;
+    }
+    for (const t of w.units) {
+      if (!t.alive || t.team === u.team) continue;
+      if (!this.canEngage(u, t)) continue;
+      const d = u.pos.distanceTo(t.pos);
+      if (!w.canSee(u, t)) continue;
+      let pref = 1;
+      if (cls === 'spaa') pref = t.domain === 'air' ? 0.2 : 3;
+      else if (cls === 'mbt') pref = t.domain === 'ground' ? (t.def.cls === 'mbt' ? 0.8 : 0.6) : t.domain === 'air' ? (t.def.air?.heli ? 1 : 3) : 1.5;
+      else if (cls === 'ifv') pref = t.domain === 'air' && t.def.air?.heli ? 0.6 : t.domain === 'naval' && t.def.dims[2] < 60 ? 0.7 : 1;
+      else if (u.domain === 'air' && !u.def.air?.heli) {
+        const role = (u.ai as AIState)?.role;
+        pref = t.domain === 'air' ? (role === 'cap' ? 0.3 : 2.5) : role === 'strike' ? (t.def.cls === 'spaa' ? 0.7 : 1) : 4;
+      } else if (u.def.air?.heli) pref = t.domain === 'air' ? (t.def.air?.heli ? 1.2 : 6) : t.def.cls === 'spaa' ? 0.7 : 1;
+      else if (u.domain === 'naval') pref = t.domain === 'naval' ? 0.7 : t.domain === 'air' ? 1 : 1.3;
+      if (t.isPlayer) pref *= 0.85;
+      const score = d * pref;
+      if (score < bestScore) { bestScore = score; best = t; }
+    }
+    return best;
+  }
+
+  /** Aim controls at target with ballistic lead for weapon w. Returns angle error (rad) between gun and solution. */
+  private aimAt(u: Unit, w: WeaponState, t: Trackable, s: AIState) {
+    const world = this.world;
+    world.muzzle(u, w, _a, _b);
+    const shell = u.currentShell(w);
+    const speed = shell ? shell.speed : 600;
+    const drag = shell ? shell.drag : 0;
+    const tp = _c.copy(t.pos);
+    if (t instanceof Missile === false && (t as Unit).domain === 'ground') tp.y += 1.4;
+    if ((t as Unit).domain === 'naval') tp.y += (t as Unit).def.dims[1] * 0.25;
+    const relVel = _b.copy(t.vel).sub(u.domain === 'air' ? u.vel : _lead.set(0, 0, 0));
+    leadSolution(_a, tp, relVel, speed, drag, true, _lead);
+    const dir = _lead.sub(_a).normalize().add(s.aimNoise).normalize();
+    u.controls.aim.copy(dir);
+    // compare with actual gun direction
+    const gun = world.muzzle(u, w, _a, _b);
+    void gun;
+    return Math.acos(clamp(_b.dot(dir), -1, 1));
+  }
+
+  private selectShellFor(u: Unit, w: WeaponState, t: Trackable) {
+    const sh = w.def.shells;
+    if (!sh || sh.length < 2) return;
+    const isAir = (t as Unit).domain === 'air' || t instanceof Missile;
+    const wantType = isAir ? ['MPAT', 'HEVT', 'HE'] : (t as Unit).domain === 'naval' ? ['HE', 'HEVT', 'MPAT', 'HEAT', 'SAP'] : ['APFSDS', 'HEAT'];
+    for (let i = 0; i < sh.length; i++) if (wantType.includes(SHELLS[sh[i]].type)) { w.shellIdx = i; return; }
+  }
+
+  private fireGuided(u: Unit, t: Trackable, maxRangeFrac = 0.9, filter?: (w: WeaponState) => boolean) {
+    const w = this.world;
+    const d = u.pos.distanceTo(t.pos);
+    const dom = t instanceof Missile ? 'air' : (t as Unit).domain;
+    if (!(t instanceof Missile) && w.inboundCount(t) >= (dom === 'naval' ? 3 : 2)) return false;
+    for (const ws of u.weapons) {
+      const m = ws.def.missile;
+      if (!m || ws.ammo <= 0 || ws.cooldown > 0) continue;
+      if (!ws.def.targets.includes(dom as any)) continue;
+      if (filter && !filter(ws)) continue;
+      if (d > m.range * maxRangeFrac || d < m.minRange * 1.2) continue;
+      if (t instanceof Missile && m.seeker !== 'active' && m.seeker !== 'saclos' && m.seeker !== 'ir') continue;
+      if (!(t instanceof Missile) && dom === 'air' && (m.seeker === 'radar' || m.seeker === 'active')) {
+        const rr = Math.max(u.def.radar, 8000) * Math.pow(Math.max((t as Unit).def.rcs, 0.0001), 0.25);
+        if (d > rr) continue;
+        (t as Unit).rwr.lock = 1.5;
+        (t as Unit).rwr.bearing = Math.atan2(u.pos.x - t.pos.x, u.pos.z - t.pos.z);
+      }
+      u.lock = t;
+      _a.subVectors(t.pos, u.pos).normalize();
+      if (m.seeker !== 'saclos' || u.domain !== 'ground') u.controls.aim.copy(_a);
+      if (u.domain === 'air' && !u.def.air?.heli && m.lockCone < 60) {
+        _b.set(0, 0, 1).applyQuaternion(u.quat);
+        if (_b.dot(_a) < Math.cos((m.lockCone * Math.PI) / 180)) continue;
+      }
+      if (w.tryFire(u, ws)) return true;
+    }
+    return false;
+  }
+
+  // ---------------------------------------------------------------- ground
+  private ground(u: Unit, s: AIState, dt: number) {
+    const w = this.world;
+    const c = u.controls;
+    c.fire[0] = c.fire[1] = c.fire[2] = false;
+    // movement objective
+    s.wpTimer -= dt;
+    if (s.wpTimer <= 0) {
+      s.wpTimer = 8 + this.rng.range(0, 6);
+      const pts = w.points.filter((p) => p.domain === 'ground');
+      let goal = pts.filter((p) => p.owner !== u.team).sort((a, b) => Math.hypot(a.x - u.pos.x, a.z - u.pos.z) - Math.hypot(b.x - u.pos.x, b.z - u.pos.z))[0];
+      if (!goal) goal = pts[(u.id + Math.floor(w.time / 60)) % Math.max(1, pts.length)];
+      if (goal) {
+        const ang = (u.id * 2.39996) % (Math.PI * 2);
+        const r = goal.r * (u.def.cls === 'spaa' ? 1.8 : 0.6) * (0.4 + ((u.id * 7) % 10) / 16);
+        s.waypoint.set(goal.x + Math.cos(ang) * r, 0, goal.z + Math.sin(ang) * r);
+        if (u.def.cls === 'spaa') {
+          // SPAA hangs back between spawn and objective
+          const sp = w.map.spawns[u.team].ground!;
+          s.waypoint.lerp(_a.set(sp.x, 0, sp.z), 0.45);
+        }
+      }
+    }
+    const t = s.target;
+    const dist = t ? u.pos.distanceTo(t.pos) : Infinity;
+    // movement
+    const dx = s.waypoint.x - u.pos.x, dz = s.waypoint.z - u.pos.z;
+    const dWp = Math.hypot(dx, dz);
+    let desired = Math.atan2(dx, dz);
+    // avoid water/buildings ahead
+    const fx = Math.sin(u.heading), fz = Math.cos(u.heading);
+    const ahead = w.terrain.heightAt(u.pos.x + fx * 35, u.pos.z + fz * 35);
+    const blocked = ahead < -1.2 || w.terrain.buildingTopAt(u.pos.x + fx * 20, u.pos.z + fz * 20) > -Infinity;
+    if (blocked) desired = u.heading + (u.id % 2 ? 1.2 : -1.2);
+    // stuck detection
+    if (u.pos.distanceTo(s.lastPos) < 0.5 * dt * 60 * 0.05 && Math.abs(c.throttle) > 0.3) s.stuck += dt; else s.stuck = 0;
+    s.lastPos.copy(u.pos);
+    if (s.stuck > 2.5) { s.reverse = 2.5; s.stuck = 0; }
+    const err = wrapAngle(desired - u.heading);
+    if (s.reverse > 0) {
+      s.reverse -= dt;
+      c.throttle = -0.6; c.steer = u.id % 2 ? 0.8 : -0.8;
+    } else if (dWp > 25) {
+      c.steer = clamp(-err * 2, -1, 1);
+      const engaging = t && dist < 1800 && u.def.cls !== 'spaa';
+      c.throttle = Math.abs(err) > 1.2 ? 0.25 : engaging && this.rng.chance(0.5) ? 0.35 : 0.9;
+      if (engaging && dist < 1200 && u.def.cls === 'mbt' && (u as any)._halt > 0) c.throttle = 0;
+    } else { c.throttle = 0; c.steer = 0; }
+    // engagement
+    if (!t) { c.aim.set(fx, 0, fz); return; }
+    const primary = u.weapons.find((x) => x.mount.slot === 'primary')!;
+    const isAir = (t as Unit).domain === 'air' || t instanceof Missile;
+    // guided first: ATGM vs heavy targets beyond 1.2 km, SAM vs aircraft beyond 3 km
+    if (s.missileTimer <= 0) {
+      const want = isAir ? dist > 2500 : dist > 1200 && ((t as Unit).def?.cls === 'mbt' || (t as Unit).domain === 'naval' || (t as Unit).def?.air?.heli);
+      if (want && this.fireGuided(u, t, 0.85, (ws) => ws.mount.slot !== 'primary')) s.missileTimer = isAir ? 3.5 : 9;
+    }
+    if (primary && primary.def.targets.includes(isAir ? 'air' : (t as Unit).domain) && dist < primary.def.range) {
+      this.selectShellFor(u, primary, t);
+      const err2 = this.aimAt(u, primary, t, s);
+      const cone = SKILL[this.skill].fireCone * (isAir ? 2.5 : 1) + (primary.def.kind === 'auto' ? 0.02 : 0);
+      if (err2 < cone && primary.cooldown <= 0) {
+        if (u.def.cls === 'mbt' && Math.abs(u.speed) > 3 && dist > 900) (u as any)._halt = 1.5;
+        else w.tryFire(u, primary);
+      }
+    }
+    if ((u as any)._halt > 0) (u as any)._halt -= dt;
+  }
+
+  // ---------------------------------------------------------------- jets
+  private jet(u: Unit, s: AIState, dt: number) {
+    const w = this.world;
+    const c = u.controls;
+    c.directStick = false;
+    c.fire[0] = c.fire[1] = c.fire[2] = false;
+    const t = s.target;
+    c.throttle = 0.9;
+    c.afterburner = false;
+    if (s.evade > 0) {
+      _a.copy(s.evadeDir);
+      if (u.pos.y < 400) _a.y = Math.abs(_a.y);
+      c.aim.copy(_a.normalize());
+      c.afterburner = true;
+      return;
+    }
+    if (!t) {
+      // CAP orbit over the battle area
+      s.orbit += dt * 0.08;
+      const cx = (w.points[0]?.x ?? 0) * 0.5, cz = 0;
+      const R = 2600;
+      const alt = 2200 + (u.id % 5) * 300;
+      _a.set(cx + Math.cos(s.orbit) * R, alt, cz + Math.sin(s.orbit) * R).sub(u.pos).normalize();
+      c.aim.copy(_a);
+      return;
+    }
+    const d = u.pos.distanceTo(t.pos);
+    const isAir = t instanceof Missile || (t as Unit).domain === 'air';
+    if (isAir) {
+      // pursuit with lead
+      const gun = u.weapons.find((x) => x.mount.slot === 'primary')!;
+      const err = this.aimAt(u, gun, t, s);
+      c.afterburner = d > 4000 || u.speed < u.def.air!.stall * 2;
+      if (d < 1100 && err < 0.06 && gun.ammo > 0) w.tryFire(u, gun);
+      if (s.missileTimer <= 0 && this.fireGuided(u, t, d > 12000 ? 0.65 : 0.85)) s.missileTimer = 6 + this.rng.range(0, 5);
+      if (d < 600) {
+        // overshoot avoidance: extend
+        _a.copy(c.aim).add(_b.set(0, 0.3, 0)).normalize();
+        c.aim.copy(_a);
+      }
+    } else {
+      // strike: approach high, dive and release
+      const alt = u.pos.y - w.terrain.surfaceAt(u.pos.x, u.pos.z);
+      _a.subVectors(t.pos, u.pos);
+      const horiz = Math.hypot(_a.x, _a.z);
+      if (horiz > 7000) {
+        _a.y = 1800 - u.pos.y + t.pos.y;
+        c.aim.copy(_a.normalize());
+      } else {
+        const gun = u.weapons.find((x) => x.mount.slot === 'primary')!;
+        if (horiz < 2600 && u.def.cls === 'attacker') {
+          const err = this.aimAt(u, gun, t, s);
+          if (horiz < 1500 && err < 0.03) w.tryFire(u, gun);
+        } else {
+          _a.y -= 0;
+          c.aim.copy(_a.normalize());
+        }
+        if (s.missileTimer <= 0) {
+          if (this.fireGuided(u, t, 0.8)) s.missileTimer = 4 + this.rng.range(0, 3);
+        }
+        if (alt < 450 || horiz < 900) {
+          // pull out and reposition
+          s.target = null;
+          s.retarget = 6;
+          s.evadeDir.set(-_a.x, 0.6, -_a.z).normalize();
+          s.evade = 4;
+        }
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- helicopters
+  private heli(u: Unit, s: AIState, dt: number) {
+    const w = this.world;
+    const c = u.controls;
+    c.fire[0] = c.fire[1] = c.fire[2] = false;
+    c.directStick = false;
+    const ground = w.terrain.surfaceAt(u.pos.x, u.pos.z);
+    const agl = u.pos.y - ground;
+    const wantAgl = 45 + (u.id % 3) * 20;
+    c.collective = clamp((wantAgl - agl) / 20, -1, 1);
+    const t = s.target;
+    const sp = w.map.spawns[u.team].ground ?? w.map.spawns[u.team].air!;
+    if (!t) {
+      // move toward front (between own spawn and first contested point)
+      const p = w.points.find((x) => x.owner !== u.team) ?? w.points[0];
+      _a.set(p.x * 0.55 + sp.x * 0.45 - u.pos.x, 0, p.z * 0.55 + sp.z * 0.45 - u.pos.z);
+      const d = _a.length();
+      c.aim.copy(_a.normalize());
+      c.throttle = d > 300 ? 0.8 : 0;
+      c.strafe = 0;
+      return;
+    }
+    const d = u.pos.distanceTo(t.pos);
+    _a.subVectors(t.pos, u.pos).normalize();
+    c.aim.copy(_a);
+    c.throttle = d > 5500 ? 0.6 : d < 2500 ? -0.3 : 0;
+    c.strafe = Math.sin(w.time * 0.3 + u.id) * 0.5;
+    if (s.evade > 0) { c.strafe = 1; c.collective = -0.5; }
+    if (s.missileTimer <= 0 && d > 1200 && this.fireGuided(u, t, 0.9)) s.missileTimer = 3 + this.rng.range(0, 2);
+    const gun = u.weapons.find((x) => x.mount.slot === 'primary')!;
+    if (d < 1800) {
+      const err = this.aimAt(u, gun, t, s);
+      if (err < 0.05) w.tryFire(u, gun);
+    }
+  }
+
+  // ---------------------------------------------------------------- naval
+  private naval(u: Unit, s: AIState, dt: number) {
+    const w = this.world;
+    const c = u.controls;
+    c.fire[0] = c.fire[1] = c.fire[2] = false;
+    s.wpTimer -= dt;
+    if (s.wpTimer <= 0) {
+      s.wpTimer = 20;
+      const p = w.points.find((x) => x.domain === 'naval');
+      const sp = w.map.spawns[u.team].naval!;
+      const ang = (u.id * 2.39996) % (Math.PI * 2);
+      const big = u.def.dims[2] > 100;
+      if (p) {
+        const f = big ? 0.55 : 0.95;
+        s.waypoint.set(sp.x + (p.x - sp.x) * f + Math.cos(ang) * p.r * 0.7, 0, sp.z + (p.z - sp.z) * f + Math.sin(ang) * p.r * 0.7);
+      }
+    }
+    const dx = s.waypoint.x - u.pos.x, dz = s.waypoint.z - u.pos.z;
+    let desired = Math.atan2(dx, dz);
+    const fx = Math.sin(u.heading), fz = Math.cos(u.heading);
+    const look = u.def.dims[2] * 1.5 + 80;
+    if (w.terrain.heightAt(u.pos.x + fx * look, u.pos.z + fz * look) > -u.def.naval!.draft - 1) desired = u.heading + (u.id % 2 ? 1.4 : -1.4);
+    const err = wrapAngle(desired - u.heading);
+    const dWp = Math.hypot(dx, dz);
+    c.steer = clamp(-err * 3, -1, 1);
+    c.throttle = dWp > 150 ? (Math.abs(err) > 1 ? 0.5 : 0.85) : 0.2;
+    if (u.rwr.launch > 0 && u.cm > 0 && this.rng.chance(0.03)) c.countermeasure = true;
+    const t = s.target;
+    if (!t) return;
+    const d = u.pos.distanceTo(t.pos);
+    const isAir = t instanceof Missile || (t as Unit).domain === 'air';
+    const gun = u.weapons.find((x) => x.mount.slot === 'primary')!;
+    if (gun && d < gun.def.range) {
+      this.selectShellFor(u, gun, t);
+      const e = this.aimAt(u, gun, t, s);
+      if (e < 0.03 + (isAir ? 0.03 : 0)) w.tryFire(u, gun);
+    }
+    if (s.missileTimer <= 0) {
+      const ok = isAir ? this.fireGuided(u, t, 0.9, (ws) => !!ws.def.targets.includes('air') && ws.def.kind === 'missile')
+        : d > 2500 && this.fireGuided(u, t, 0.7, (ws) => ws.def.kind === 'missile' && !ws.def.targets.every((x) => x === 'air'));
+      if (ok) s.missileTimer = isAir ? 2.5 : (u.team === 1 ? 14 : 12) + this.rng.range(0, 6);
+    }
+  }
+}
