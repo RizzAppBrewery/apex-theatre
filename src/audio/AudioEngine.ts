@@ -55,6 +55,14 @@ export class AudioEngine {
     this.musicGain.gain.setTargetAtTime(this.volumes.music * 0.35, t, 0.05);
   }
 
+  applySettings(s: { master: number; sfx: number; music: number; muted: boolean }) {
+    this.volumes = { master: s.master, sfx: s.sfx, music: s.music, muted: s.muted };
+    this.applyVolumes();
+  }
+
+  suspend() { if (this.ctx && this.ctx.state === 'running') this.ctx.suspend(); }
+  resume() { if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume(); }
+
   setListener(pos: THREE.Vector3, cam: THREE.Camera) {
     if (!this.ctx) return;
     this.listener.copy(pos);

@@ -1,0 +1,809 @@
+import * as THREE from 'three';
+import { FixedLoop } from '../core/Loop';
+import { clamp, wrapAngle } from '../core/math';
+import { MAP_BY_ID } from '../data/maps';
+import { VEHICLE_BY_ID, type VehicleDef } from '../data/vehicles';
+import { SHELLS, type Domain, type WeaponDef } from '../data/weapons';
+import { World, Missile } from '../sim/world/World';
+import type { Unit, WeaponState, Trackable } from '../sim/world/Unit';
+import { AIController } from '../sim/ai/AI';
+import { BattleDirector } from '../sim/ai/BattleDirector';
+import { MissionTracker } from '../sim/missions/missions';
+import { leadSolution } from '../sim/ballistics/guidance';
+import { TELEGRAPH, TELEGRAPH_LABELS } from '../sim/vehicles/naval/naval';
+import { BattleScene, type SensorMode } from '../render/engine/Renderer';
+import { CameraRig } from '../render/engine/CameraRig';
+import { HitCam } from '../render/xray/HitCam';
+import { Input } from '../input/Input';
+import { audio } from '../audio/AudioEngine';
+import { Hud } from '../ui/hud/Hud';
+import type { AppLike, BattleResult, BattleSetup } from './types';
+
+const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _d = new THREE.Vector3(), _m = new THREE.Vector3();
+
+export interface FeedItem { text: string; tone: 'info' | 'good' | 'bad' | 'warn'; t: number }
+
+/**
+ * One battle session: owns the World, the Battle Director and AI, the render scene, camera rig,
+ * input → controls mapping, the strike group (hot-swap), respawns, rewards and the HUD.
+ */
+export class Game {
+  readonly world: World;
+  readonly director: BattleDirector | null;
+  readonly ai: AIController;
+  readonly scene: BattleScene;
+  readonly rig: CameraRig;
+  readonly input: Input;
+  readonly hud: Hud;
+  readonly hitcam = new HitCam();
+  readonly mission: MissionTracker | null;
+  readonly loop: FixedLoop;
+  player: Unit | null = null;
+  /** strike group: one unit per domain (may die and be replaced on respawn) */
+  group: Partial<Record<Domain, Unit>> = {};
+  feed: FeedItem[] = [];
+  paused = false;
+  ended = false;
+  sensor: SensorMode = 'day';
+  telegraph = 2;
+  jetThrottle = 0.85;
+  cruise = false;
+  deadTimer = 0;
+  respawnOpen = false;
+  /** units currently visible to the player / spotted by the team */
+  readonly visible = new Set<Unit>();
+  readonly spotted = new Set<Unit>();
+  seekerTarget: Trackable | null = null;
+  lockFlash = 0;
+  freeLook = false;
+  shake = 0;
+  stats: BattleResult;
+  private spotTimer = 0;
+  private teamSpotTimer = 0;
+  private seekerTimer = 0;
+  private unsub: (() => void)[] = [];
+  private rangeTargets: { def: VehicleDef; pos: THREE.Vector3; heading: number; unit: Unit | null; respawn: number; orbit?: number }[] = [];
+  private lastRwr = 0;
+  private time0 = performance.now();
+  private flickY = 0;
+
+  constructor(readonly app: AppLike, readonly setup: BattleSetup) {
+    const map = MAP_BY_ID[setup.map];
+    this.world = new World(map, setup.tod, setup.seed);
+    this.ai = new AIController(this.world, setup.skill, setup.seed + 11);
+    const range = setup.mode === 'range';
+    this.director = range ? null : new BattleDirector(this.world, {
+      scale: setup.scale, domains: setup.domains, reserve: setup.reserve, timeLimit: setup.timeLimit, mix: setup.mix,
+      pools: [null, setup.enemyPool ?? null],
+    }, setup.seed + 5);
+    this.stats = {
+      setup, outcome: 'quit', kills: { ground: 0, air: 0, naval: 0 }, deaths: 0, credits: 0, xp: 0, stars: 0, time: 0, longestKill: 0, bvr: 0,
+      intercepts: 0, apsSaves: 0, captures: 0, shipsSunk: 0, aircraftDowned: 0, vehiclesUsed: [], swaps: 0,
+    };
+    this.scene = new BattleScene(app.gfx, this.world);
+    this.rig = new CameraRig(this.scene.camera);
+    this.input = new Input(app.hudRoot);
+    const s = app.save.data.settings;
+    this.input.settings = { sensitivity: s.sensitivity, invertY: s.invertY, gyro: s.gyro, aimAssist: s.aimAssist };
+    this.input.enableGyro(s.gyro);
+    this.hitcam.enabled = true;
+    this.mission = setup.mission ? new MissionTracker(setup.mission, this.world, () => this.player) : null;
+
+    // strike group
+    for (const dom of ['ground', 'air', 'naval'] as Domain[]) {
+      const id = setup.group[dom];
+      if (!id || (dom === 'naval' && !map.hasSea)) continue;
+      const u = this.spawnGroupUnit(dom, VEHICLE_BY_ID[id]);
+      if (u) this.group[dom] = u;
+    }
+    if (range) { this.setupRange(); for (const u of Object.values(this.group)) if (u) u.holdFire = true; }
+    else this.director!.deploy();
+    const first = this.group[setup.start] ?? Object.values(this.group)[0];
+    this.hud = new Hud(this);
+    if (first) this.takeControl(first, true);
+    this.bindEvents();
+    this.loop = new FixedLoop((dt) => this.step(dt), (a, dt) => this.frame(a, dt));
+    addEventListener('resize', this.onResize);
+    if (setup.mission) this.pushFeed(`Mission: ${setup.mission.name}`, 'info');
+  }
+
+  private spawnGroupUnit(dom: Domain, def: VehicleDef): Unit | null {
+    if (this.director) {
+      const u = this.director.spawnUnit(0, dom, def, true);
+      if (u) u.camo = this.app.save.data.camo[def.id] ?? u.camo;
+      return u;
+    }
+    const zone = this.world.map.spawns[0][dom];
+    if (!zone) return null;
+    const pos = new THREE.Vector3(zone.x, dom === 'air' ? (def.air?.heli ? 0 : 1500) : 0, zone.z);
+    if (dom === 'air' && def.air?.heli) pos.y = this.world.terrain.surfaceAt(pos.x, pos.z) + 40;
+    const u = this.world.spawn(def, 0, pos, zone.heading);
+    u.camo = this.app.save.data.camo[def.id] ?? 0;
+    return u;
+  }
+
+  start() { this.loop.start(); }
+
+  // ------------------------------------------------------------------ control / hot-swap
+  takeControl(u: Unit, initial = false) {
+    const prev = this.player;
+    if (prev && prev !== u) {
+      prev.isPlayer = false;
+      prev.playerControlled = false;
+      prev.ai = null;
+      prev.controls.fire = [false, false, false];
+      prev.controls.directStick = false;
+      if (prev.alive) this.stats.swaps++;
+    }
+    this.player = u;
+    u.isPlayer = true;
+    u.playerControlled = true;
+    u.ai = null;
+    this.world.player = u;
+    if (!this.stats.vehiclesUsed.includes(u.def.id)) this.stats.vehiclesUsed.push(u.def.id);
+    this.rig.reset(u);
+    this.cruise = false;
+    this.freeLook = false;
+    this.deadTimer = 0;
+    if (u.domain === 'naval') {
+      // nearest telegraph detent to current speed
+      const f = u.speed / u.def.maxSpeed;
+      let best = 2;
+      TELEGRAPH.forEach((t, i) => { if (Math.abs(t - f) < Math.abs(TELEGRAPH[best] - f)) best = i; });
+      this.telegraph = initial ? 4 : best;
+    }
+    if (u.domain === 'air') this.jetThrottle = u.def.air?.heli ? 0 : Math.max(0.6, u.throttle);
+    if (u.domain === 'ground') u.controls.throttle = 0;
+    // flight mode
+    u.controls.directStick = u.domain === 'air' && !u.def.air?.heli && this.app.save.data.settings.flightMode === 'ace';
+    this.setSensor('day');
+    this.rig.zoom = 0;
+    this.rig.mode = 'chase';
+    this.seekerTarget = null;
+    audio.setEngine(engineFor(u));
+    this.hud.build(u);
+    if (!initial) {
+      this.pushFeed(`Now commanding ${u.def.name}`, 'good');
+      audio.voice(`${u.def.short} online`, 1);
+      this.app.haptic('medium');
+    }
+  }
+
+  /** Living strike-group units other than the current one. */
+  swapTargets(): Unit[] {
+    return (Object.values(this.group) as Unit[]).filter((u) => u && u.alive && u !== this.player);
+  }
+
+  swapTo(dom: Domain) {
+    const u = this.group[dom];
+    if (u && u.alive && u !== this.player) { this.takeControl(u); this.closeRespawn(); }
+  }
+
+  cycleSwap() {
+    const opts = this.swapTargets();
+    if (!opts.length) { this.app.toast('No other strike group units alive'); return; }
+    const order: Domain[] = ['ground', 'air', 'naval'];
+    const cur = this.player ? order.indexOf(this.player.domain) : -1;
+    for (let k = 1; k <= 3; k++) {
+      const d = order[(cur + k) % 3];
+      const u = this.group[d];
+      if (u && u.alive && u !== this.player) { this.takeControl(u); return; }
+    }
+  }
+
+  canRespawn() {
+    if (this.setup.mode === 'range') return true;
+    return !!this.director && this.director.tickets[0] > 0 && this.director.ended < 0;
+  }
+
+  /** Respawn a fresh vehicle for a domain from the reserve (consumes a ticket through the kill). */
+  respawn(dom: Domain) {
+    const id = this.setup.group[dom];
+    if (!id) return;
+    const def = VEHICLE_BY_ID[id];
+    const old = this.group[dom];
+    if (old && old.alive && old !== this.player) { this.takeControl(old); this.closeRespawn(); return; }
+    const u = this.spawnGroupUnit(dom, def);
+    if (!u) return;
+    this.group[dom] = u;
+    this.takeControl(u);
+    this.closeRespawn();
+  }
+
+  private closeRespawn() { this.respawnOpen = false; this.hud.hideRespawn(); }
+
+  // ------------------------------------------------------------------ range
+  private setupRange() {
+    const w = this.world;
+    const g = w.map.spawns[0].ground!;
+    const n = w.map.spawns[0].naval;
+    const fx = Math.sin(g.heading), fz = Math.cos(g.heading);
+    const lx = Math.cos(g.heading), lz = -Math.sin(g.heading);
+    const grounds = ['t90m', 'leo2a8', 'pantsir', 'cv9040', 'm2a4', 'k2'];
+    grounds.forEach((id, i) => {
+      const dist = 400 + i * 300;
+      const side = (i % 2 ? 1 : -1) * (60 + i * 25);
+      const pos = new THREE.Vector3(g.x + fx * dist + lx * side, 0, g.z + fz * dist + lz * side);
+      // slide sideways until the target is in clear view of the firing line
+      const eyeY = w.terrain.heightAt(g.x, g.z) + 3.2;
+      for (let k = 0; k < 24; k++) {
+        const tx = g.x + fx * dist + lx * (side + k * 40 * (k % 2 ? 1 : -1)), tz = g.z + fz * dist + lz * (side + k * 40 * (k % 2 ? 1 : -1));
+        const ty = w.terrain.heightAt(tx, tz);
+        if (ty > 0.5 && w.terrain.los(g.x, eyeY - 0.8, g.z, tx, ty + 0.3, tz, 0, 10)) { pos.set(tx, 0, tz); break; }
+      }
+      this.rangeTargets.push({ def: VEHICLE_BY_ID[id], pos, heading: g.heading + Math.PI + (i % 3 - 1) * 0.7, unit: null, respawn: 0 });
+    });
+    if (n && w.map.hasSea) {
+      ['type055', 'skjold', 'cb90'].forEach((id, i) => {
+        const pos = new THREE.Vector3(n.x + Math.sin(n.heading) * (2500 + i * 1500), 0, n.z + Math.cos(n.heading) * (2500 + i * 1500) + (i - 1) * 300);
+        this.rangeTargets.push({ def: VEHICLE_BY_ID[id], pos, heading: n.heading + Math.PI / 2, unit: null, respawn: 0 });
+      });
+    }
+    ['su57', 'ah64e'].forEach((id, i) => {
+      const pos = new THREE.Vector3(g.x + fx * 2500, 0, g.z + fz * 2500 + i * 600);
+      pos.y = id === 'ah64e' ? w.terrain.surfaceAt(pos.x, pos.z) + 120 : 1800;
+      this.rangeTargets.push({ def: VEHICLE_BY_ID[id], pos, heading: 0, unit: null, respawn: 0, orbit: i * 3 });
+    });
+    for (const t of this.rangeTargets) this.spawnRangeTarget(t);
+  }
+
+  private spawnRangeTarget(t: Game['rangeTargets'][number]) {
+    const u = this.world.spawn(t.def, 1, t.pos.clone(), t.heading);
+    u.playerControlled = true; // static/drone target: no AI
+    u.camo = t.def.branch === 'naval' ? 4 : t.def.branch === 'air' ? 7 : 5;
+    for (const w of u.weapons) w.ammo = 0;
+    if (u.domain === 'air') { u.controls.throttle = 0.7; u.controls.collective = 0; }
+    t.unit = u;
+  }
+
+  private stepRange(dt: number) {
+    for (const t of this.rangeTargets) {
+      const u = t.unit;
+      if (u && u.alive) {
+        if (u.domain === 'air') {
+          t.orbit = (t.orbit ?? 0) + dt * (u.def.air?.heli ? 0.12 : 0.08);
+          const R = u.def.air?.heli ? 300 : 1600;
+          const tx = t.pos.x + Math.sin(t.orbit) * R, tz = t.pos.z + Math.cos(t.orbit) * R;
+          u.controls.aim.set(tx - u.pos.x, (t.pos.y - u.pos.y) * 0.5, tz - u.pos.z).normalize();
+          u.controls.throttle = u.def.air?.heli ? 0.5 : 0.7;
+          u.controls.collective = clamp((t.pos.y - u.pos.y) * 0.05, -1, 1);
+        }
+        continue;
+      }
+      t.respawn += dt;
+      if (t.respawn > 6) { t.respawn = 0; this.spawnRangeTarget(t); }
+    }
+  }
+
+  // ------------------------------------------------------------------ events
+  private bindEvents() {
+    const b = this.world.bus;
+    const near = (p: THREE.Vector3, r: number) => p.distanceToSquared(this.scene.camera.position) < r * r;
+    this.unsub.push(
+      b.on('shot', ({ unit, weapon, pos }) => {
+        if (!near(pos, 6000)) return;
+        audio.shot(weapon.sound, pos, unit.id, weapon.caliber);
+        if (unit === this.player) {
+          if (weapon.caliber >= 100) { this.shake = Math.max(this.shake, unit.domain === 'naval' ? 0.5 : 1); this.app.haptic('heavy'); }
+          else if (weapon.caliber >= 25 && weapon.kind !== 'ciws') this.app.haptic('light');
+        }
+      }),
+      b.on('missileLaunch', ({ m }) => {
+        if (near(m.pos, 6000)) audio.shot('missile', m.pos, m.owner?.id ?? 0, 0);
+        if (m.owner === this.player) this.app.haptic('medium');
+        if (m.target === this.player) this.app.haptic('warning');
+      }),
+      b.on('explosion', ({ pos, kg, water }) => {
+        if (!near(pos, 8000)) return;
+        audio.explosion(pos, kg, water);
+        const d = pos.distanceTo(this.scene.camera.position);
+        const s = Math.min(1.5, (kg * 8) / Math.max(30, d));
+        this.shake = Math.max(this.shake, s);
+      }),
+      b.on('impact', ({ pos, kind, caliber }) => { if (near(pos, 2500)) audio.impact(pos, kind, caliber); }),
+      b.on('radio', ({ text, team, tone }) => { if (team !== 1) this.pushFeed(text, tone); }),
+      b.on('report', (rep) => {
+        if (rep.attacker === this.player && rep.unit.team !== this.player?.team) {
+          this.hud.hitMarker(rep.result, rep.killed);
+          this.hitcam.offer(rep, this.world.time);
+        } else if (rep.unit === this.player) {
+          if (rep.result === 'pen' || rep.result === 'blast' || rep.result === 'external') { this.app.haptic('heavy'); this.hud.damageFlash(); }
+          if (rep.killed) this.hitcam.offer(rep, this.world.time, true);
+          else if (rep.result === 'ricochet' || rep.result === 'nonpen') audio.voice(rep.result === 'ricochet' ? 'Ricochet' : 'Armor held', 3);
+        }
+      }),
+      b.on('kill', ({ victim, killer, cause }) => this.onKill(victim, killer, cause)),
+      b.on('intercept', ({ unit, team }) => {
+        if (unit && unit === this.player) { this.stats.intercepts++; this.hud.flashText('INTERCEPT', '#4adede'); audio.voice('Splash', 3); }
+        else if (team === 0 && this.player?.domain === 'naval') this.stats.intercepts += 0; // fleet intercepts tracked by missions
+      }),
+      b.on('aps', ({ unit }) => {
+        if (unit === this.player) { this.stats.apsSaves++; this.hud.flashText('APS INTERCEPT', '#b8f04a'); audio.voice('Active protection engaged', 2); this.app.haptic('medium'); }
+      }),
+      b.on('capture', ({ team }) => {
+        if (team === 0) {
+          const p = this.player;
+          if (p && this.world.points.some((q) => q.owner === 0 && Math.hypot(p.pos.x - q.x, p.pos.z - q.z) < q.r * 1.2)) { this.stats.captures++; this.award(150, 80, 'Capture'); }
+          audio.voice('Objective captured', 2);
+        } else audio.voice('We lost an objective', 2);
+      }),
+    );
+  }
+
+  private award(credits: number, xp: number, why: string) {
+    this.stats.credits += credits;
+    this.stats.xp += xp;
+    this.hud.reward(`+${credits} CR  +${xp} XP  ${why}`);
+  }
+
+  private onKill(victim: Unit, killer: Unit | null, cause: string) {
+    const p = this.player;
+    if (killer && killer === p && victim.team !== p.team) {
+      this.stats.kills[victim.domain]++;
+      if (victim.domain === 'naval') this.stats.shipsSunk++;
+      if (victim.domain === 'air') this.stats.aircraftDowned++;
+      const d = killer.pos.distanceTo(victim.pos);
+      this.stats.longestKill = Math.max(this.stats.longestKill, d);
+      if (victim.domain === 'air' && killer.domain === 'air' && d > 9000) this.stats.bvr = Math.max(this.stats.bvr, d);
+      const base = Math.round(80 + victim.def.cost / 60);
+      const cross = victim.domain !== killer.domain ? 1.25 : 1;
+      this.award(Math.round(base * cross), Math.round(base * 0.6 * cross), `${victim.def.short} destroyed${cross > 1 ? ' · cross-domain' : ''}`);
+      this.hud.killBanner(`${victim.def.name}`, `${(d / 1000).toFixed(2)} km · ${cause}`);
+      audio.voice(victim.domain === 'air' ? 'Splash one' : victim.domain === 'naval' ? 'Target sunk' : 'Target destroyed', 1.5);
+      this.app.haptic('success');
+    } else if (victim === p) {
+      this.stats.deaths++;
+      this.pushFeed(`${victim.def.short} lost${killer ? ` to ${killer.def.short}` : ''} · ${cause}`, 'bad');
+      audio.voice('We are hit, vehicle lost', 1);
+      this.app.haptic('heavy');
+      this.deadTimer = 0.0001;
+    } else if (victim.team === 0 && (Object.values(this.group) as Unit[]).includes(victim)) {
+      this.pushFeed(`Strike group ${victim.def.short} lost`, 'bad');
+    }
+    if (killer && victim.team !== killer.team && (victim.domain !== 'air' || near(victim.pos, this.scene.camera.position, 5000))) {
+      this.hud.killFeed(killer, victim);
+    }
+  }
+
+  pushFeed(text: string, tone: FeedItem['tone']) {
+    this.feed.push({ text, tone, t: this.world.time });
+    if (this.feed.length > 6) this.feed.shift();
+  }
+
+  // ------------------------------------------------------------------ sensors / weapons helpers
+  setSensor(m: SensorMode) {
+    const p = this.player;
+    if (m !== 'day' && p && !p.hasThermal()) { this.app.toast('Thermal sight damaged'); m = 'day'; }
+    this.sensor = m;
+    const gen = p?.def.thermal ?? 2;
+    const tint = gen === 3 ? 0xe8f4ff : gen === 2 ? 0xd8f0d8 : 0xb8e8b0;
+    this.scene.setSensor(m, tint);
+  }
+  cycleSensor() {
+    const order: SensorMode[] = ['day', 'whot', 'bhot'];
+    this.setSensor(order[(order.indexOf(this.sensor) + 1) % 3]);
+  }
+
+  /** Guided weapons in fire-priority order: selected tertiary, secondary, primary. */
+  private guidedWeapons(): WeaponState[] {
+    const p = this.player;
+    if (!p) return [];
+    const ter = p.weaponsInSlot('tertiary');
+    const sel = ter.length ? ter[p.terSel % ter.length] : null;
+    return [sel, ...p.weaponsInSlot('secondary'), ...p.weaponsInSlot('primary'), ...ter].filter((w, i, a): w is WeaponState => !!w && w.def.kind === 'missile' && w.ammo > 0 && a.indexOf(w) === i);
+  }
+
+  /**
+   * LOCK: toggles off an existing lock; otherwise tries every guided weapon (in priority order) and
+   * locks the best target any of them can engage, so one button works across domains.
+   */
+  toggleLock(target?: Trackable | null) {
+    const p = this.player;
+    if (!p) return;
+    if (target === undefined && p.lock) { p.lock = null; audio.beep(440, 0.06, 0.15); return; }
+    const ws = this.guidedWeapons();
+    if (!ws.length) { this.app.toast('No guided weapon available'); return; }
+    let t: Trackable | null = null;
+    let wpn: WeaponState | null = null;
+    if (target) {
+      const dom = target instanceof Missile ? 'missile' : (target as Unit).domain;
+      wpn = ws.find((w) => dom === 'missile' ? w.def.targets.includes('air') && p.domain === 'naval' : w.def.targets.includes(dom as Domain)) ?? null;
+      if (!wpn) { this.app.toast('No weapon can engage that target'); return; }
+      t = target;
+    } else {
+      for (const w of ws) {
+        const spec = w.def.missile!;
+        t = this.world.findLockTarget(p, w.def, p.controls.aim, Math.max(spec.lockCone, 8), spec.seeker === 'active' && p.domain === 'naval');
+        if (t) { wpn = w; break; }
+      }
+    }
+    if (!t || !wpn) { this.app.toast('No target in seeker cone'); audio.beep(220, 0.12, 0.15); return; }
+    p.lock = t;
+    p.lockTime = this.world.time;
+    this.lockFlash = 0.6;
+    audio.beep(1320, 0.05, 0.2);
+    audio.beep(1760, 0.08, 0.2);
+    // point the matching tertiary selector at the weapon that locked
+    const ter = p.weaponsInSlot('tertiary');
+    const ti = ter.indexOf(wpn);
+    if (ti >= 0) p.terSel = ti;
+    this.hud.refreshLabels();
+    this.app.toast(`${wpn.def.name} locked · fire ${wpn.mount.slot === 'primary' ? '1' : wpn.mount.slot === 'secondary' ? '2' : '3'}`);
+    if (!(t instanceof Missile)) audio.voice('Locked', 2);
+  }
+
+  /** The guided weapon a lock would be used for (first in priority order). */
+  lockWeapon(): WeaponState | null { return this.guidedWeapons()[0] ?? null; }
+
+  cycleShell() {
+    const p = this.player;
+    if (!p) return;
+    const w = p.weaponsInSlot('primary')[0];
+    if (!w?.def.shells || w.def.shells.length < 2) return;
+    w.shellIdx = (w.shellIdx + 1) % w.def.shells.length;
+    // switching ammo requires a reload
+    w.cooldown = Math.max(w.cooldown, w.def.reload * p.reloadMul());
+    this.app.toast(`Loading ${SHELLS[w.def.shells[w.shellIdx]].name}`);
+  }
+
+  cycleTertiary() {
+    const p = this.player;
+    if (!p) return;
+    const ter = p.weaponsInSlot('tertiary');
+    if (ter.length < 2) return;
+    p.terSel = (p.terSel + 1) % ter.length;
+    p.lock = null;
+    this.app.toast(ter[p.terSel].def.name);
+    this.hud.refreshLabels();
+  }
+
+  toggleZoom() {
+    const p = this.player;
+    if (!p) return;
+    const max = p.domain === 'air' ? (p.def.air?.heli ? 2 : 1) : 2;
+    this.rig.zoom = (this.rig.zoom + 1) % (max + 1);
+    this.rig.mode = this.rig.zoom > 0 && (p.domain !== 'air' || p.def.air?.heli) ? 'scope' : 'chase';
+    this.input.gyroActive = this.rig.zoom > 0;
+    this.app.haptic('light');
+  }
+
+  // ------------------------------------------------------------------ per-frame input → controls
+  private applyInput(dt: number) {
+    const inp = this.input;
+    inp.poll(dt);
+    const p = this.player;
+    if (inp.wasPressed('pause')) this.togglePause();
+    if (inp.wasPressed('map')) this.hud.toggleMap();
+    if (inp.wasPressed('wheel')) this.hud.openWheel();
+    if (this.paused || !p) { inp.endFrame(); return; }
+    if (!p.alive) {
+      if (inp.wasPressed('swap')) this.cycleSwap();
+      this.rig.addAim(inp.aimYaw, inp.aimPitch, null);
+      inp.endFrame();
+      return;
+    }
+    const c = p.controls;
+    const mv = inp.move();
+    const s = this.app.save.data.settings;
+    // aim (with touch aim assist: friction + gentle magnetism near a visible target)
+    let dy = inp.aimYaw, dp = inp.aimPitch;
+    if (s.aimAssist && inp.touchMode && (dy || dp)) {
+      const a = this.assistTarget();
+      if (a) {
+        dy *= 0.6; dp *= 0.6;
+        const ty = Math.atan2(a.x, a.z), tp = Math.asin(clamp(a.y, -1, 1));
+        this.rig.yaw = wrapAngle(this.rig.yaw + wrapAngle(ty - this.rig.yaw) * Math.min(1, dt * 2.5));
+        this.rig.pitch += (tp - this.rig.pitch) * Math.min(1, dt * 2.5);
+      }
+    }
+    if (p.domain === 'air' && !p.def.air?.heli && c.directStick && !this.freeLook) {
+      // ace: right side looks around; stick flies
+      this.rig.addAim(dy, dp, p);
+    } else this.rig.addAim(dy, dp, p);
+
+    if (inp.wasPressed('zoom') || inp.wheel) this.toggleZoom();
+    if (inp.wasPressed('sensor')) this.cycleSensor();
+    if (inp.wasPressed('lock')) this.toggleLock();
+    if (inp.wasPressed('shell')) this.cycleShell();
+    if (inp.wasPressed('cycle')) this.cycleTertiary();
+    if (inp.wasPressed('swap')) this.cycleSwap();
+    if (inp.wasPressed('camera')) this.cycleCamera();
+    if (inp.wasPressed('cm')) c.countermeasure = true;
+    if (inp.wasPressed('smoke')) c.smoke = true;
+    if (inp.wasPressed('repair')) { c.repair = !c.repair; this.app.toast(c.repair ? (p.domain === 'naval' ? 'Damage control teams deployed' : 'Repairing: stay stopped') : 'Repair cancelled'); }
+    // tap-to-lock on markers
+    for (const t of inp.taps) {
+      if (this.hud.handleMapTap()) break;
+      const hit = this.hud.markerAt(t.x, t.y);
+      if (hit) this.toggleLock(hit);
+    }
+    c.fire[0] = inp.isHeld('fire');
+    c.fire[1] = inp.isHeld('fire2');
+    c.fire[2] = inp.isHeld('fire3');
+
+    const cam = this.rig.dir(_d);
+    switch (p.domain) {
+      case 'ground': {
+        if (inp.swipeUp) { this.cruise = true; this.app.toast('Cruise lock'); }
+        if (this.cruise && mv.y < -0.3) this.cruise = false;
+        c.throttle = this.cruise ? Math.max(1, mv.y) : mv.y;
+        c.steer = mv.x;
+        this.aimWithBallistics(p);
+        break;
+      }
+      case 'naval': {
+        // flick the stick up/down to step the engine telegraph
+        if (mv.y > 0.8 && this.flickY <= 0.8) this.setTelegraph(this.telegraph + 1);
+        if (mv.y < -0.8 && this.flickY >= -0.8) this.setTelegraph(this.telegraph - 1);
+        this.flickY = mv.y;
+        c.throttle = TELEGRAPH[this.telegraph];
+        c.steer = mv.x;
+        this.aimWithBallistics(p);
+        break;
+      }
+      case 'air': {
+        if (p.def.air?.heli) {
+          c.throttle = mv.y;
+          c.strafe = mv.x;
+          c.steer = 0;
+          c.collective = (inp.isHeld('up') || inp.isHeld('boost') ? 1 : 0) - (inp.isHeld('down') ? 1 : 0);
+          this.aimWithBallistics(p);
+        } else {
+          if (c.directStick) {
+            c.stick.pitch = mv.y;
+            c.stick.roll = mv.x;
+            c.stick.yaw = 0;
+            c.aim.set(0, 0, 1).applyQuaternion(p.quat);
+          } else {
+            c.aim.copy(cam);
+            // stick x adds roll-to-turn by nudging the aim; stick y trims throttle
+            if (Math.abs(mv.x) > 0.1) { this.rig.yaw = wrapAngle(this.rig.yaw - mv.x * dt * 0.9); }
+            this.jetThrottle = clamp(this.jetThrottle + mv.y * dt * 0.6, 0, 1);
+          }
+          c.throttle = this.jetThrottle;
+          c.afterburner = inp.isHeld('boost') || this.jetThrottle >= 0.995 && this.hud.abDetent;
+        }
+        break;
+      }
+    }
+    inp.endFrame();
+  }
+
+  setTelegraph(i: number) {
+    this.telegraph = clamp(i, 0, TELEGRAPH.length - 1);
+    this.app.haptic('light');
+    audio.beep(880, 0.04, 0.12, 'triangle');
+    this.hud.syncTelegraph();
+    this.app.toast(TELEGRAPH_LABELS[this.telegraph], 900);
+  }
+
+  /** Point the gun so its round lands on the camera's aim point (laser rangefinder + ballistic computer). */
+  private aimWithBallistics(p: Unit) {
+    const w = p.weaponsInSlot('primary')[0];
+    const target = this.rig.aimPoint;
+    this.world.muzzle(p, w ?? p.weapons[0], _m, _w);
+    const shell = w && p.currentShell(w);
+    if (shell && w.def.kind !== 'missile') {
+      leadSolution(_m, target, _v.set(0, 0, 0), shell.speed, shell.drag, true, _w);
+      p.controls.aim.subVectors(_w, _m).normalize();
+    } else p.controls.aim.subVectors(target, _m).normalize();
+    if (!Number.isFinite(p.controls.aim.x)) this.rig.dir(p.controls.aim);
+  }
+
+  private assistTarget(): THREE.Vector3 | null {
+    const p = this.player!;
+    const dir = this.rig.dir(_d);
+    const cam = this.scene.camera.position;
+    let best: THREE.Vector3 | null = null, bestA = (this.rig.zoom ? 1.2 : 3.2) * Math.PI / 180;
+    for (const u of this.visible) {
+      if (!u.alive || u.team === p.team) continue;
+      _v.copy(u.pos);
+      if (u.domain === 'ground') _v.y += u.def.dims[1] * 0.6;
+      _v.sub(cam).normalize();
+      const a = Math.acos(clamp(_v.dot(dir), -1, 1));
+      if (a < bestA) { bestA = a; best = (best ?? new THREE.Vector3()).copy(_v); }
+    }
+    return best;
+  }
+
+  cycleCamera() {
+    const modes = ['chase', 'orbit'] as const;
+    this.rig.mode = this.rig.mode === 'chase' || this.rig.mode === 'scope' ? 'orbit' : 'chase';
+    this.rig.zoom = 0;
+    void modes;
+  }
+
+  togglePause(force?: boolean) {
+    this.paused = force ?? !this.paused;
+    this.loop.timeScale = this.paused ? 0 : 1;
+    if (this.paused) this.hud.showPause(); else this.hud.hidePause();
+  }
+
+  // ------------------------------------------------------------------ fixed step
+  private step(dt: number) {
+    if (this.ended) return;
+    const w = this.world;
+    const p = this.player;
+    if (p) w.focus.copy(p.pos);
+    w.step(dt, this.ai.step);
+    this.director?.step(dt);
+    if (this.setup.mode === 'range') this.stepRange(dt);
+    this.mission?.step();
+    // player threat warnings + voice
+    if (p && p.alive) {
+      const r = p.rwr;
+      const lvl = r.launch > 0 ? 3 : r.lock > 0 ? 2 : r.search > 0 ? 1 : 0;
+      if (lvl !== this.lastRwr) {
+        audio.warn(lvl === 3 ? 'launch' : lvl === 2 ? 'lock' : lvl === 1 && p.domain === 'air' ? 'search' : null);
+        if (lvl === 3) { audio.voice(p.domain === 'naval' ? 'Vampire, vampire' : 'Missile launch', 2.5); this.app.haptic('warning'); }
+        this.lastRwr = lvl;
+      }
+      if (p.domain === 'air' && !p.def.air?.heli && p.stalled) audio.voice('Stall', 4);
+      if (p.fire > 0 && p.fire < dt * 1.5) audio.voice('Fire on board', 3);
+    }
+    if (p && !p.alive) {
+      this.deadTimer += dt;
+      if (this.deadTimer > 2.5 && !this.respawnOpen && !this.ended) {
+        this.respawnOpen = true;
+        this.hud.showRespawn();
+      }
+    }
+    this.checkEnd();
+  }
+
+  private checkEnd() {
+    if (this.ended) return;
+    let outcome: BattleResult['outcome'] | null = null;
+    if (this.mission) {
+      if (this.mission.result === 'won') outcome = 'victory';
+      else if (this.mission.result === 'lost') outcome = 'defeat';
+    }
+    if (!outcome && this.director && this.director.ended >= 0) {
+      outcome = this.director.ended === 0 ? (this.mission ? 'defeat' : 'victory') : this.director.ended === 1 ? 'defeat' : 'draw';
+      if (this.mission && this.director.ended === 0) outcome = this.mission.result === 'won' ? 'victory' : 'defeat';
+    }
+    if (!outcome && this.setup.timeLimit > 0 && this.world.time > this.setup.timeLimit && this.mission) outcome = 'defeat';
+    // no vehicles left at all and no tickets
+    if (!outcome && this.director && this.player && !this.player.alive && this.deadTimer > 4 && this.swapTargets().length === 0 && this.director.tickets[0] <= 0) outcome = 'defeat';
+    if (outcome) this.finish(outcome);
+  }
+
+  finish(outcome: BattleResult['outcome']) {
+    if (this.ended) return;
+    this.ended = true;
+    const st = this.stats;
+    st.outcome = outcome;
+    st.time = this.world.time;
+    if (this.mission) {
+      st.stars = this.mission.stars();
+      st.objectives = this.mission.states.map((s) => ({ label: s.def.label, done: s.done, optional: !!s.def.optional }));
+      if (outcome === 'victory') { st.credits += this.mission.def.reward.credits; st.xp += this.mission.def.reward.xp; }
+    } else if (outcome === 'victory') { st.credits += 1200; st.xp += 600; }
+    else if (outcome === 'draw') { st.credits += 500; st.xp += 250; }
+    if (this.setup.mode === 'range') { st.credits = 0; st.xp = Math.round(st.xp * 0.2); }
+    audio.voice(outcome === 'victory' ? 'Victory' : outcome === 'defeat' ? 'Defeat' : 'Battle over', 0);
+    this.hud.showEnd(outcome);
+    setTimeout(() => this.app.onBattleEnd(st), outcome === 'quit' ? 0 : 2600);
+  }
+
+  // ------------------------------------------------------------------ render frame
+  private frame(alpha: number, dt: number) {
+    this.applyInput(dt);
+    const p = this.player;
+    const w = this.world;
+    const real = this.paused ? 0 : dt;
+    // visibility (5 Hz player LOS, 1 Hz team spotting)
+    this.spotTimer -= real;
+    if (p && this.spotTimer <= 0) {
+      this.spotTimer = 0.2;
+      this.visible.clear();
+      for (const u of w.units) {
+        if (!u.alive || u === p) continue;
+        if (u.team === p.team) { if (u.pos.distanceToSquared(p.pos) < 6000 * 6000) this.visible.add(u); continue; }
+        if (p.alive && w.canSee(p, u)) this.visible.add(u);
+      }
+    }
+    this.teamSpotTimer -= real;
+    if (this.teamSpotTimer <= 0) {
+      this.teamSpotTimer = 1;
+      this.spotted.clear();
+      const allies = w.units.filter((u) => u.alive && u.team === 0);
+      for (const e of w.units) {
+        if (!e.alive || e.team === 0) continue;
+        for (const a of allies) { if (a.pos.distanceToSquared(e.pos) < 4500 * 4500 && w.canSee(a, e)) { this.spotted.add(e); break; } }
+      }
+    }
+    // seeker tone for IR/radar weapons when a target sits in the cone
+    this.seekerTimer -= real;
+    if (p && p.alive && this.seekerTimer <= 0) {
+      this.seekerTimer = 0.25;
+      const lw = this.lockWeapon();
+      if (lw && !p.lock && p.domain === 'air') {
+        this.seekerTarget = w.findLockTarget(p, lw.def, p.controls.aim, lw.def.missile!.lockCone, false);
+        audio.warn(this.seekerTarget ? 'seekerLock' : lw.def.missile!.seeker === 'ir' ? 'seeker' : null);
+      } else if (this.seekerTarget) { this.seekerTarget = null; audio.warn(null); }
+    }
+    // camera
+    if (p) {
+      const focus = p.alive ? p : p;
+      if (!p.alive && this.deadTimer > 0.4) this.rig.mode = 'orbit';
+      this.rig.update(focus, w, real, this.shake * (this.app.save.data.settings.cinematic ? 1 : 0.4));
+    }
+    this.shake = Math.max(0, this.shake - real * 2.5);
+    this.lockFlash = Math.max(0, this.lockFlash - real);
+    // audio
+    audio.setListener(this.scene.camera.position, this.scene.camera);
+    if (p && p.alive) audio.updateEngine(p.domain === 'naval' ? Math.abs(TELEGRAPH[this.telegraph]) : p.domain === 'air' ? (p.def.air?.heli ? 0.6 + Math.abs(p.controls.collective) * 0.3 : p.throttle) : Math.abs(p.controls.throttle), p.controls.afterburner, Math.abs(p.speed));
+    else audio.updateEngine(0, false, 0);
+    audio.musicUpdate(this.intensity(), real);
+    audio.update();
+    // render (hide own hull inside the gunner sight; jets keep the cockpit-less chase view)
+    this.scene.units.hideId = p && this.rig.mode === 'scope' ? p.id : -1;
+    this.scene.render(alpha, real, p, this.loop.timeScale);
+    this.hitcam.update(real);
+    this.hud.update(real);
+    const r = this.hud.hitcamRect();
+    if (r && this.hitcam.active) this.hitcam.render(this.app.gfx.renderer, r.x, r.y, r.w, r.h);
+    this.app.gfx.adapt(this.loop.fps, dt);
+  }
+
+  private intensity() {
+    const p = this.player;
+    if (!p) return 0;
+    let n = 0;
+    for (const u of this.visible) if (u.team !== p.team) n++;
+    return Math.min(1, n / 6 + (p.rwr.launch > 0 ? 0.5 : 0) + (this.world.time - p.lastDamageTime < 6 ? 0.3 : 0));
+  }
+
+  private onResize = () => { this.app.gfx.resize(); this.scene.resize(); this.hud.resize(); };
+
+  quit() { this.finish('quit'); }
+
+  // ------------------------------------------------------------------ automation hooks (Playwright E2E)
+  /** Point the camera/crosshair at a world position (aim-assist style snap). */
+  aimAt(pos: THREE.Vector3, yOff = 1.2) {
+    if (this.player) this.rig.update(this.player, this.world, 0, 0);
+    const c = this.scene.camera.position;
+    const dx = pos.x - c.x, dz = pos.z - c.z, dy = pos.y + yOff - c.y;
+    this.rig.yaw = Math.atan2(dx, dz);
+    this.rig.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    if (this.player) this.rig.update(this.player, this.world, 0, 0);
+    if (this.player && this.player.domain !== 'air') this.aimWithBallistics(this.player);
+    else if (this.player) this.player.controls.aim.copy(this.rig.dir(_d));
+  }
+
+  /** Run the simulation synchronously (no rendering) for `sec` seconds. */
+  advance(sec: number) {
+    const n = Math.round(sec * 60);
+    for (let i = 0; i < n && !this.ended; i++) {
+      if (this.player?.alive && this.player.domain !== 'air') this.aimWithBallistics(this.player);
+      this.step(1 / 60);
+    }
+  }
+
+  dispose() {
+    this.loop.stop();
+    removeEventListener('resize', this.onResize);
+    this.unsub.forEach((f) => f());
+    this.input.enableGyro(false);
+    this.input.dispose();
+    this.hud.dispose();
+    this.hitcam.dispose();
+    this.scene.dispose();
+    audio.setEngine(null);
+    audio.warn(null);
+    audio.stopAll();
+    this.world.bus.clear();
+    void this.time0;
+  }
+}
+
+function near(a: THREE.Vector3, b: THREE.Vector3, r: number) { return a.distanceToSquared(b) < r * r; }
+
+export function engineFor(u: Unit): 'turbine' | 'diesel' | 'jet' | 'rotor' | 'ship' | 'boat' {
+  if (u.domain === 'air') return u.def.air?.heli ? 'rotor' : 'jet';
+  if (u.domain === 'naval') return u.def.dims[2] < 40 ? 'boat' : 'ship';
+  return u.def.id.startsWith('m1') ? 'turbine' : 'diesel';
+}
+
+export type { WeaponDef };

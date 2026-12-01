@@ -6,7 +6,7 @@ import * as THREE from 'three';
  * Supports InstancedMesh via three's instancing chunks.
  */
 export function makeThermalMaterial(base = 0.1) {
-  return new THREE.ShaderMaterial({
+  const m = new THREE.ShaderMaterial({
     uniforms: { uBase: { value: base }, uTime: { value: 0 }, uFogDensity: { value: 0.0001 } },
     defaultAttributeValues: { heat: 0 } as any,
     vertexShader: /* glsl */ `
@@ -38,6 +38,9 @@ export function makeThermalMaterial(base = 0.1) {
         gl_FragColor = vec4(vec3(clamp(t, 0.0, 1.2)), 1.0);
       }`,
   });
+  // geometry without a per-vertex heat attribute (terrain props, buildings) reads as ambient
+  (m as any).defaultAttributeValues = { ...(m as any).defaultAttributeValues, heat: [0] };
+  return m;
 }
 
 /** Full-screen FLIR post pass: polarity, gain, sensor noise, bloom-ish halo, scanlines, vignette, tint. */

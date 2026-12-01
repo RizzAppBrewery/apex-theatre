@@ -141,13 +141,14 @@ export class Terrain {
   isWater(x: number, z: number, depth = 0) { return this.heightAt(x, z) < -depth; }
 
   /** Line-of-sight test (coarse raymarch over heightfield). */
-  los(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+  /** Terrain line of sight. `tol` lets ridges graze the ray by that many meters (spotting partial exposure). */
+  los(ax: number, ay: number, az: number, bx: number, by: number, bz: number, tol = 1, stepLen = 60): boolean {
     const dist = Math.hypot(bx - ax, bz - az);
-    const steps = Math.min(64, Math.max(4, Math.ceil(dist / 60)));
+    const steps = Math.min(256, Math.max(4, Math.ceil(dist / stepLen)));
     for (let s = 1; s < steps; s++) {
       const t = s / steps;
       const x = ax + (bx - ax) * t, z = az + (bz - az) * t, y = ay + (by - ay) * t;
-      if (this.heightAt(x, z) > y + 1) return false;
+      if (this.heightAt(x, z) > y + tol) return false;
     }
     return true;
   }

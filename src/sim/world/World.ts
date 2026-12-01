@@ -60,7 +60,7 @@ export interface WorldEvents extends Record<string, unknown> {
   impact: { pos: Vector3; kind: 'ground' | 'water' | 'armor' | 'ricochet' | 'building'; caliber: number };
   explosion: { pos: Vector3; kg: number; water: boolean; air: boolean };
   missileLaunch: { m: Missile };
-  intercept: { pos: Vector3; by: string };
+  intercept: { pos: Vector3; by: string; team: Team; unit: Unit | null };
   kill: { victim: Unit; killer: Unit | null; cause: string };
   report: ImpactReport;
   radio: { text: string; team: Team | -1; tone: 'info' | 'good' | 'bad' | 'warn' };
@@ -70,7 +70,7 @@ export interface WorldEvents extends Record<string, unknown> {
   capture: { point: CapturePointState; team: Team };
 }
 
-const _a = new Vector3(), _b = new Vector3(), _c = new Vector3(), _dir = new Vector3(), _q = new Quaternion(), _e = new Euler();
+const _a = new Vector3(), _b = new Vector3(), _c = new Vector3(), _dir = new Vector3(), _d2 = new Vector3(), _q = new Quaternion(), _e = new Euler();
 let MISSILE_ID = 1;
 
 export class World {
@@ -297,7 +297,7 @@ export class World {
       w.cooldown -= dt;
       const slotIdx: number = w.mount.slot === "primary" ? 0 : w.mount.slot === "secondary" ? 1 : w.mount.slot === "tertiary" ? 2 : -1;
       if (slotIdx < 0) { this.stepCiws(u, w, dt); continue; }
-      if (!c.fire[slotIdx as 0 | 1 | 2]) continue;
+      if (!c.fire[slotIdx as 0 | 1 | 2] || (u.holdFire && !u.isPlayer)) continue;
       // tertiary slot may hold several weapons: fire the selected one only
       if (w.mount.slot === 'tertiary') {
         const ter = u.weaponsInSlot('tertiary');
@@ -309,7 +309,7 @@ export class World {
   }
 
   tryFire(u: Unit, w: WeaponState): boolean {
-    if (w.cooldown > 0 || w.ammo <= 0) return false;
+    if (w.cooldown > 0 || w.ammo <= 0 || (u.holdFire && !u.isPlayer)) return false;
     if (w.mount.slot === 'primary' && !u.canFirePrimary()) return false;
     const def = w.def;
     if (def.kind === 'missile' || def.kind === 'bomb') return this.fireMissile(u, w);
@@ -465,7 +465,7 @@ export class World {
   }
 
   private stepCiws(u: Unit, w: WeaponState, dt: number) {
-    if (w.ammo <= 0 || w.cooldown > 0 || u.kindAllDead('ciws')) return;
+    if (w.ammo <= 0 || w.cooldown > 0 || u.kindAllDead('ciws') || (u.holdFire && !u.isPlayer)) return;
     // pick nearest inbound enemy missile, else low aircraft
     let best: Trackable | null = null, bd = w.def.range;
     for (let i = 0; i < this.missiles.count; i++) {
@@ -522,7 +522,7 @@ export class World {
           if (d < r) {
             if (this.rng.chance(p.weapon.kind === 'ciws' ? 0.12 : 0.25)) {
               m.alive = false;
-              this.bus.emit('intercept', { pos: m.pos.clone(), by: p.weapon.name });
+              this.bus.emit('intercept', { pos: m.pos.clone(), by: p.weapon.name, team: p.owner ? p.owner.team : (1 - m.team) as Team, unit: p.owner ?? null });
               if (m.target instanceof Unit && m.target.isPlayer) this.radio(`${p.weapon.name} splashed inbound ${m.weapon.name}`, p.owner.team, 'good');
             }
             if (p.shell.prox > 0) { this.explode(p.pos, p.shell.explosive, p.owner, p.shell.name, false); done = true; }
@@ -707,7 +707,7 @@ export class World {
         detonate = true;
         if (m.target instanceof Missile) {
           m.target.alive = false;
-          this.bus.emit('intercept', { pos: m.target.pos.clone(), by: m.weapon.name });
+          this.bus.emit('intercept', { pos: m.target.pos.clone(), by: m.weapon.name, team: m.team, unit: m.owner ?? null });
         }
       }
       // APS
@@ -730,7 +730,19 @@ export class World {
           if (u === m.owner || !u.alive || u.team === m.team) continue;
           const R = Math.max(u.def.dims[0], u.def.dims[2]) * 0.6 + 2;
           if (distPointSegment(u.pos, m.prevPos, m.pos) > R + 2) continue;
-          const rep = resolveImpact(u, m.prevPos, _dir, seg + 3, {
+          // homing terminal: a seeker that passes within the hull envelope of its own target strikes it
+          // (the 60 Hz step would otherwise let a fast missile skip past a small hull)
+          let rayDir = _dir, rayLen = seg + 3;
+          if (u === m.target && !isBomb) {
+            _c.copy(u.pos);
+            if (u.domain === 'ground') _c.y += u.def.dims[1] * 0.5;
+            if (distPointSegment(_c, m.prevPos, m.pos) < Math.max(u.def.dims[0], u.def.dims[1]) * 0.5 + 1.5) {
+              rayDir = _d2.subVectors(_c, m.prevPos);
+              rayLen = rayDir.length() + u.def.dims[2];
+              rayDir.normalize();
+            }
+          }
+          const rep = resolveImpact(u, m.prevPos, rayDir, rayLen, {
             kind: s.pen > 0 ? 'CE' : 'HE', pen: s.pen > 0 ? s.pen : 20, dmg: s.pen > 0 ? 120 + s.pen * 0.15 : 150, explosive: s.explosive, tandem: s.tandem, label: m.weapon.name,
           }, this.rng, m.owner, this.time);
           if (rep) { this.onReport(rep); hitUnit = u; detonate = true; break; }

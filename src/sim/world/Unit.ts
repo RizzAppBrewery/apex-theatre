@@ -109,6 +109,8 @@ export class Unit implements Trackable {
   crewTransfer = 0;
   muzzleFlash = 0;
   terSel = 0;
+  /** weapons safe unless the player is driving (firing-range wingmen) */
+  holdFire = false;
 
   constructor(readonly def: VehicleDef, readonly team: Team) {
     this.domain = def.branch;

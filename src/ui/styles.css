@@ -81,7 +81,7 @@ button { font-family: var(--font); }
 .btn.off { opacity: 0.35; }
 .btn.active { border-color: var(--amber); color: var(--amber); }
 .slider { position: absolute; pointer-events: auto; touch-action: none; background: rgba(12,18,24,0.5); border: 1.5px solid rgba(223,232,238,0.3); border-radius: 10px; }
-.slider .knob { position: absolute; left: -4px; right: -4px; height: 22px; border-radius: 6px; background: rgba(56,242,122,0.35); border: 1.5px solid var(--green); }
+.slider .knob { position: absolute; left: -4px; right: -4px; height: 26px; border-radius: 6px; background: rgba(56,242,122,0.35); border: 1.5px solid var(--green); }
 .slider.h .knob { top: -4px; bottom: -4px; width: 22px; height: auto; left: auto; right: auto; }
 .slider .notch { position: absolute; left: 100%; margin-left: 6px; font-size: 10px; color: var(--muted); white-space: nowrap; font-family: var(--mono); transform: translateY(-50%); }
 .slider .notch.on { color: var(--green); }
@@ -111,3 +111,49 @@ button { font-family: var(--font); }
   .brand h1 { font-size: 24px; }
   .mbtn { min-height: 46px; font-size: 15px; }
 }
+
+/* ---------- additions: layouts, forms, cards */
+#ui { position: fixed; inset: 0; z-index: 20; pointer-events: none; }
+#ui > * { pointer-events: auto; }
+#ui > .screen.dim { pointer-events: none; }
+#ui > .screen.dim > * { pointer-events: auto; }
+#ui .stage { pointer-events: auto; min-width: 40px; touch-action: none; }
+#hud { display: none; }
+.hud-layer { position: absolute; inset: 0; pointer-events: none; }
+.btn.sm { width: calc(46px * var(--hud-scale)); height: calc(46px * var(--hud-scale)); font-size: calc(10px * var(--hud-scale)); }
+.btn .bl { line-height: 1; pointer-events: none; }
+.btn .bs { pointer-events: none; }
+.btn.sel-edit { outline-color: var(--green) !important; }
+.muted { color: var(--muted); }
+.grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.grid-cards .vcard { cursor: pointer; }
+.vcard .back { min-height: 36px; font-size: 12px; padding: 0 10px; }
+.setrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-height: 44px; }
+.setrow .label { min-width: 120px; }
+.setrow .label small { text-transform: none; letter-spacing: 0; }
+input.range { flex: 1; min-width: 140px; accent-color: var(--green); height: 32px; }
+.settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; margin-top: 10px; align-content: start; }
+.stars { color: var(--amber); letter-spacing: 2px; font-size: 14px; }
+.stars.big { font-size: 26px; text-align: center; }
+.medals { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; }
+.medal { padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; opacity: 0.45; display: flex; flex-direction: column; gap: 2px; }
+.medal.on { opacity: 1; border-color: var(--amber); background: rgba(255, 176, 32, 0.08); }
+.medal small { color: var(--muted); font-size: 11px; }
+select.sel, input.txt, textarea.io { background: rgba(255,255,255,0.05); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 8px; font-family: var(--font); font-size: 14px; min-height: 44px; }
+textarea.io { width: 100%; font-family: var(--mono); font-size: 11px; user-select: text; -webkit-user-select: text; }
+input.txt { width: 140px; text-transform: uppercase; user-select: text; -webkit-user-select: text; }
+.wheel .slot:disabled { opacity: 0.4; }
+.modal .panel .mbtn { width: 100%; }
+.toast { display: none; }
+@media (max-height: 430px) {
+  .screen { padding-top: calc(8px + var(--sat)); padding-bottom: calc(8px + var(--sab)); }
+  .menu-list { gap: 6px; margin-top: 8px; }
+  .mbtn { min-height: 52px; padding: 6px 14px; }
+  .grid-cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+}
+.menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: min(460px, 52vw); margin-top: 10px; }
+.menu-grid .mbtn { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-height: 54px; font-size: 15px; padding: 6px 12px; }
+.menu-grid .mbtn.wide { grid-column: span 2; }
+.menu-grid .mbtn small { font-size: 11px; }
+.challenges { width: min(460px, 52vw); gap: 5px; padding: 8px 10px; }
+.challenges .kv { font-size: 12px; }

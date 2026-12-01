@@ -92,7 +92,8 @@ export class CameraRig {
       } else this.bankLag = smooth(this.bankLag, 0, 4, dt);
       if (this.snap) { this.pos.copy(want); this.snap = false; }
       else this.pos.lerp(want, 1 - Math.exp(-(u.domain === 'air' ? 14 : 18) * dt));
-      this.look.copy(focus).addScaledVector(aim, 60);
+      // camera forward == aim direction, so the screen-centre crosshair is exactly the aim ray
+      this.look.copy(this.pos).addScaledVector(aim, 1000);
     }
     // terrain / water collision
     const minY = Math.max(T.heightAt(this.pos.x, this.pos.z), u.domain === 'naval' ? 1 : -50) + (this.mode === 'scope' ? 0.2 : 1.2);

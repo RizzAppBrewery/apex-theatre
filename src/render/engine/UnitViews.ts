@@ -37,6 +37,8 @@ export class UnitViews {
   private _c = new THREE.Color();
   thermal = false;
   drawnNear = 0;
+  /** unit hidden from view (player's own vehicle while looking through the gunner sight) */
+  hideId = -1;
 
   constructor(readonly vehicleMat: THREE.MeshStandardMaterial, readonly glassMat: THREE.MeshStandardMaterial, readonly charMat: THREE.MeshStandardMaterial,
     readonly thermalMat: THREE.ShaderMaterial, readonly shadows: boolean) {
@@ -149,7 +151,7 @@ export class UnitViews {
       let v = this.views.get(u.id);
       if (near) {
         if (!v) v = this.makeView(u);
-        v.root.visible = true;
+        v.root.visible = u.id !== this.hideId;
         v.root.position.copy(this._p);
         v.root.quaternion.copy(this._q);
         const ty = u.prevTurretYaw + (u.turretYaw - u.prevTurretYaw) * alpha;

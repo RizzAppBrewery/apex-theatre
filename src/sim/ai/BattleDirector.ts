@@ -93,7 +93,7 @@ export class BattleDirector {
       } else pos.y = 1800 + this.rng.range(0, 1400);
     }
     const u = w.spawn(def, team, pos, zone.heading + this.rng.range(-0.15, 0.15));
-    u.camo = team === 0 ? 0 : 2;
+    u.camo = team === 0 ? { ground: 0, air: 6, naval: 3 }[dom] : { ground: 5, air: 7, naval: 4 }[dom];
     this.spawned[team]++;
     return u;
   }
