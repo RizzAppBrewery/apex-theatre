@@ -303,6 +303,14 @@ export class AudioEngine {
   }
 
   /** Thunder: a sharp crack for a near strike, then a long rolling rumble; `dist` (m) delays and darkens it. */
+  /** Sonic boom: a sharp N-wave double crack with a low rumble tail, delayed by distance when heard from outside. */
+  sonicBoom(pos: THREE.Vector3 | null) {
+    if (!this.ctx) return;
+    this.burst(pos, { f0: 3200, f1: 90, dur: 0.9, gain: 1.6, thump: 1.4, thumpF: 45, crack: 1.2, ref: 400 });
+    const p2 = pos ? pos.clone() : null;
+    setTimeout(() => this.ctx && this.burst(p2, { f0: 2600, f1: 80, dur: 1.2, gain: 1.1, thump: 1.0, thumpF: 38, crack: 0.9, ref: 400 }), 110);
+  }
+
   thunder(dist: number) {
     if (!this.ctx) return;
     const ctx = this.ctx;

@@ -74,7 +74,7 @@ export class Game {
   private rangeTargets: { def: VehicleDef; pos: THREE.Vector3; heading: number; unit: Unit | null; respawn: number; orbit?: number }[] = [];
   private lastRwr = 0;
   /** latched voice callouts, so each warning speaks once per occurrence */
-  private latch = { pullUp: false, torps: 0, winchester: false, heavyDmg: -1, blueLow: false, redLow: false, weather: 'clear' as string };
+  private latch = { pullUp: false, flooding: false, supersonic: new Set<number>(), torps: 0, winchester: false, heavyDmg: -1, blueLow: false, redLow: false, weather: 'clear' as string };
   private ticketStart: [number, number] = [0, 0];
   private time0 = performance.now();
   private flickY = 0;
@@ -893,6 +893,7 @@ export class Game {
       if (lvl !== this.lastRwr) {
         audio.warn(lvl === 3 ? 'launch' : lvl === 2 ? 'lock' : lvl === 1 && p.domain === 'air' ? 'search' : null);
         if (lvl === 3) { audio.voice(p.domain === 'naval' ? 'Vampire, vampire' : 'Missile launch', 2.5); this.app.haptic('warning'); }
+        else if (lvl === 2 && this.lastRwr < 2 && p.domain !== 'ground') { audio.voice('Radar lock', 3); this.app.haptic('light'); }
         this.lastRwr = lvl;
       }
       if (p.domain === 'air' && !p.def.air?.heli && p.stalled) audio.voice('Stall', 4);
@@ -937,6 +938,11 @@ export class Game {
       if (n > L.torps) { audio.voice('Torpedo in the water', 2); this.app.haptic('heavy'); this.hud.flashText('TORPEDO', '#ff3b4e'); }
       L.torps = n;
     }
+    // a hull breach letting water in
+    if (p.domain === 'naval') {
+      if (!L.flooding && p.flooding > 0.05) { L.flooding = true; audio.voice('Flooding, damage control', 2); this.app.haptic('heavy'); this.hud.flashText('FLOODING', '#4fb3ff'); }
+      else if (L.flooding && p.flooding <= 0.01) L.flooding = false;
+    }
     // every weapon dry
     const dry = p.weapons.length > 0 && p.weapons.every((x) => x.ammo <= 0);
     if (dry && !L.winchester) { L.winchester = true; audio.voice('Winchester, out of ammunition', 2); this.app.haptic('warning'); }
@@ -945,9 +951,20 @@ export class Game {
     if (p.hp < p.def.hp * 0.3 && L.heavyDmg !== p.id) { L.heavyDmg = p.id; audio.voice('Heavy damage, consider a swap', 3); this.app.haptic('heavy'); }
   }
 
-  /** Battle-level callouts: weather fronts and how the ticket war is going. */
+  /** Battle-level callouts: weather fronts, sonic booms and how the ticket war is going. */
   private battleCallouts() {
     const L = this.latch, w = this.world;
+    // jets going supersonic crack the sound barrier: in the cockpit, or as a boom rolling past from outside
+    const cam = this.scene.camera.position;
+    for (const u of w.units) {
+      if (u.domain !== 'air' || u.def.air?.heli || !u.alive) { L.supersonic.delete(u.id); continue; }
+      const fast = u.vel.length() > 343;
+      if (fast && !L.supersonic.has(u.id)) {
+        L.supersonic.add(u.id);
+        if (u === this.player) { audio.sonicBoom(null); this.app.haptic('medium'); }
+        else if (u.pos.distanceToSquared(cam) < 4000 * 4000) audio.sonicBoom(u.pos);
+      } else if (!fast && u.vel.length() < 320) L.supersonic.delete(u.id);
+    }
     const wx = w.weather.state;
     if (wx !== L.weather) {
       if (w.time > 2 && this.setup.mode !== 'range') audio.voice(wx === 'clear' ? 'Weather clearing' : 'Weather front moving in, visibility dropping', 4);

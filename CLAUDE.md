@@ -20,6 +20,8 @@ The stack is TypeScript (strict), Vite, Three.js and Capacitor 7. The game ships
 | Unit tests | `npx vitest run` |
 | Production build | `npm run build` (set `BASE_PATH=/apex-theatre/` for Pages) |
 | E2E (Playwright + SwiftShader) | `node tests/e2e/e2e.cjs`, with the dev server running or `BASE=` pointing at a preview |
+| Draw-call audit (32 units, all presets) | `node scripts/drawcall-audit.cjs` with `BASE=` pointing at a preview |
+| Leak check (six battles back to back) | `node scripts/leak-check.cjs` with `BASE=` pointing at a preview |
 | Model screenshots | `node scripts/preview-models.cjs` |
 | Ad-hoc screenshots | `STEPS="click:Combined Arms Ops\|click:Deploy\|wait:6000\|shot:x" node scripts/shot.cjs` |
 | Icons and splash | `node scripts/make-icons.cjs` |

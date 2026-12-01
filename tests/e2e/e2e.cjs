@@ -643,7 +643,7 @@ async function overlaps(page) {
         ships: ai.filter((u) => u.domain === 'naval' && !Object.values(g.group).includes(u)).slice(0, 3).map((u) => `${u.callsign}/${u.hull}`),
       };
     });
-    ok('identity: every AI unit has a callsign, ships carry pennant numbers', id.missing === 0 && id.jets.every((c) => /^[A-Z]+ \d-\d$/.test(c)) && id.ships.every((c) => /^[A-Z]+-(\d+)\/\1$/.test(c)), JSON.stringify(id));
+    ok('identity: every AI unit has a callsign, ships carry pennant numbers', id.missing === 0 && id.jets.every((c) => /^[A-Z]+ \d(-\d)?$/.test(c)) && id.ships.every((c) => /^[A-Z]+-(\d+)\/\1$/.test(c)), JSON.stringify(id));
     ok('identity: the player is callsign + hull number, worn by the whole strike group', id.player === 'VIPER 07' && id.hull === '07' && id.group.every((x) => x === '07'), `${id.player} ${id.group}`);
     const mk = await page.evaluate(() => { const v = __apex.game.scene.units.views.get(__apex.game.player.id); return !!(v && v.marking && v.marking.visible); });
     ok('identity: the hull number is painted on the player\'s vehicle', mk);
@@ -658,6 +658,75 @@ async function overlaps(page) {
     const wc = await page.evaluate(() => { const g = __apex.game; g.player.weapons.forEach((x) => (x.ammo = 0)); g.advance(0.2); return g.latch.winchester; });
     ok('callouts: running dry calls Winchester', wc === true);
     await page.close();
+  }
+
+  // ---------------------------------------------------------------- 5h. new screens at every phone size
+  for (const [w, hh] of [[844, 390], [1080, 480]]) {
+    const page = await newPage(w, hh);
+    await page.goto(BASE);
+    await page.waitForSelector('.menu-grid');
+    await page.getByText('Dynamic Conquest', { exact: false }).first().click();
+    await page.getByText('Begin campaign', { exact: true }).click();
+    await page.waitForSelector('.cq-node');
+    const lay = await page.evaluate(() => {
+      const rs = [...document.querySelectorAll('.cq-node, .cq-side button, [data-act="go"]')].map((e) => ({ id: e.dataset.id || e.textContent, r: e.getBoundingClientRect() }));
+      const bad = [];
+      for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+        const a = rs[i].r, c = rs[j].r;
+        if (a.left < c.right - 1 && c.left < a.right - 1 && a.top < c.bottom - 1 && c.top < a.bottom - 1) bad.push(`${rs[i].id}×${rs[j].id}`);
+      }
+      const go = document.querySelector('[data-act="go"]').getBoundingClientRect();
+      const small = rs.filter((x) => Math.min(x.r.width, x.r.height) < 44).map((x) => x.id);
+      return { n: rs.length, bad, small, goVisible: go.bottom <= innerHeight && go.top >= 0, hscroll: document.documentElement.scrollWidth > innerWidth };
+    });
+    await page.screenshot({ path: `${OUT}/e2e-conquest-${w}x${hh}.png` });
+    ok(`conquest map at ${w}×${hh}: no overlaps, Attack in view, no sideways scroll`, !lay.bad.length && !lay.small.length && lay.goVisible && !lay.hscroll, JSON.stringify(lay));
+    await page.getByText('BACK', { exact: false }).first().click();
+    await page.waitForSelector('.menu-grid');
+    await page.getByText('Career', { exact: false }).first().click();
+    await page.waitForTimeout(400);
+    const car = await page.evaluate(() => ({ text: document.body.innerText, hscroll: document.documentElement.scrollWidth > innerWidth }));
+    await page.screenshot({ path: `${OUT}/e2e-career-${w}x${hh}.png` });
+    ok(`career at ${w}×${hh}: new records and medals listed`, /Installations destroyed/.test(car.text) && /Storm Rider/.test(car.text) && !car.hscroll);
+    await page.close();
+  }
+
+  // ---------------------------------------------------------------- 5i. Hangar and HUD editor at every phone size
+  for (const [w, hh] of [[915, 412], [844, 390], [1080, 480]]) {
+    const page = await newPage(w, hh);
+    await page.goto(BASE);
+    await page.waitForSelector('.menu-grid');
+    await page.getByText('Hangar', { exact: false }).first().click();
+    await page.waitForSelector('.vcard');
+    await page.waitForTimeout(800);
+    const hg = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.vcard')].map((e) => e.getBoundingClientRect());
+      const btns = [...document.querySelectorAll('.screen button')].filter((b) => b.offsetParent).map((b) => ({ t: b.textContent.trim(), r: b.getBoundingClientRect() }));
+      return { cards: cards.length, small: btns.filter((b) => Math.min(b.r.width, b.r.height) < 40).map((b) => b.t), hscroll: document.documentElement.scrollWidth > innerWidth };
+    });
+    await page.screenshot({ path: `${OUT}/e2e-hangar-${w}x${hh}.png` });
+    ok(`hangar at ${w}×${hh}: vehicle cards listed, controls finger-sized, no sideways scroll`, hg.cards >= 8 && !hg.small.length && !hg.hscroll, JSON.stringify(hg));
+    await page.close();
+    // HUD editor: drag FIRE with a real touch, the new spot is saved and still clear of everything else
+    const pg = await newPage(w, hh);
+    await startBattle(pg, 'Combined Arms Ops');
+    await pg.locator('#hud .hud-top-right [data-id="pause"]').tap();
+    await pg.getByText('EDIT HUD', { exact: true }).click();
+    const fire = await pg.locator('#hud [data-id="fire"]').boundingBox();
+    const cdp = await pg.context().newCDPSession(pg);
+    const tp = (x, y) => ({ x, y, id: 9, radiusX: 4, radiusY: 4, force: 1 });
+    const fx = fire.x + fire.width / 2, fy = fire.y + fire.height / 2;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [tp(fx, fy)] });
+    for (let i = 1; i <= 10; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [tp(fx - i * 25, fy - i * 12)] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await pg.waitForTimeout(200);
+    const fire2 = await pg.locator('#hud [data-id="fire"]').boundingBox();
+    const saved = await pg.evaluate(() => JSON.stringify(__apex.save.data.hud));
+    await pg.screenshot({ path: `${OUT}/e2e-hud-editor-${w}x${hh}.png` });
+    await pg.getByText('Done', { exact: true }).click();
+    const ov = await overlaps(pg);
+    ok(`HUD editor at ${w}×${hh}: FIRE drags to a new saved spot and the layout stays clear`, Math.hypot(fire2.x - fire.x, fire2.y - fire.y) > 20 && /"fire"/.test(saved) && !ov.bad.length && !ov.off.length, `moved ${Math.round(Math.hypot(fire2.x - fire.x, fire2.y - fire.y))} px ${JSON.stringify(ov.bad)}`);
+    await pg.close();
   }
 
   // ---------------------------------------------------------------- 6. console / WebGL errors

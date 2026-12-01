@@ -116,6 +116,8 @@ export class BattleScene {
     this.envRT = pm.fromScene(envScene, 0.02, 0.1, 2000);
     this.scene.environment = this.envRT.texture;
     pm.dispose();
+    envSky.geometry.dispose();
+    (envSky.material as THREE.Material).dispose();
 
     this.vehicleMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.32, envMapIntensity: 0.6 });
     const glass = new THREE.MeshStandardMaterial({ color: 0x334a5a, roughness: 0.05, metalness: 0.9, envMapIntensity: 1.4 });
@@ -231,9 +233,23 @@ export class BattleScene {
     this.units.clear();
     this.rt?.dispose();
     this.envRT?.dispose();
-    this.scene.traverse((o) => {
+    // free every GPU buffer and texture the battle uploaded. Materials are left alone so their compiled shader
+    // programs stay cached for the next battle (no recompile stall on load); shared model and marking caches are
+    // only evicted from the GPU here and re-upload on next use.
+    const texs = new Set<THREE.Texture>();
+    const free = (root: THREE.Object3D) => root.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (m.geometry && !(m.parent && (m.parent as any).isInstancedMesh)) m.geometry.dispose?.();
+      if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
+      m.geometry?.dispose?.();
+      const mats = m.material ? (Array.isArray(m.material) ? m.material : [m.material]) : [];
+      for (const mat of mats) {
+        for (const v of Object.values(mat)) if (v instanceof THREE.Texture) texs.add(v);
+        const u = (mat as THREE.ShaderMaterial).uniforms;
+        if (u) for (const x of Object.values(u)) if (x && x.value instanceof THREE.Texture) texs.add(x.value);
+      }
     });
+    free(this.scene);
+    free(this.flir.scene);
+    texs.forEach((t) => t.dispose());
   }
 }
