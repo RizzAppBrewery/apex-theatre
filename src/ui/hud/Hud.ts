@@ -12,8 +12,13 @@ import { h, clear } from '../dom';
 import { CALL_INS, AWACS_SECONDS, gridRef } from '../../sim/support/Support';
 import { RADAR_GROUND_RANGE } from '../../sim/world/Structures';
 import { SPEC_LABEL } from '../../game/Spectator';
+import { pickMarker, TAP_RADIUS, AIR_LOCK_RANGE, LOCK_ACQUIRE_S } from '../../game/targeting';
 
-const _v = new THREE.Vector3(), _u = new THREE.Vector3(), _q = new THREE.Quaternion();
+const _v = new THREE.Vector3(), _u = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Vector3();
+/** Off-screen edge arrows: the locked target plus up to three nearest hostile aircraft or missiles. */
+const EDGE_MAX = 3;
+const _edge: { t: Unit | Missile | null; d: number }[] = Array.from({ length: EDGE_MAX }, () => ({ t: null, d: Infinity }));
+const _dash = [5, 5], _solid: number[] = [];
 
 interface BtnSpec {
   id: string;
@@ -31,6 +36,8 @@ const isHeli = (u: Unit) => !!u.def.air?.heli;
 const isSub = (u: Unit) => u.def.cls === 'submarine';
 const hasSlot = (slot: 'secondary' | 'tertiary') => (u: Unit) => u.weaponsInSlot(slot).length > 0;
 const hasMissile = (u: Unit) => u.weapons.some((w) => w.def.kind === 'missile');
+/** Vehicles that fight aircraft with guns: they get LOCK (track) and the TRACK camera even without missiles. */
+const fightsAir = (u: Unit) => u.domain === 'air' || u.def.cls === 'spaa';
 
 /** Default touch layout. Positions are button centers measured from the anchor corner. */
 export const BUTTONS: BtnSpec[] = [
@@ -38,7 +45,8 @@ export const BUTTONS: BtnSpec[] = [
   { id: 'zoom', label: 'ZOOM', dx: 62, dy: 178, anchor: 'br', size: 'md', when: () => true },
   { id: 'fire2', label: 'GUN 2', dx: 168, dy: 46, anchor: 'br', size: 'md', when: hasSlot('secondary') },
   { id: 'fire3', label: 'WPN 3', dx: 168, dy: 126, anchor: 'br', size: 'md', when: hasSlot('tertiary') },
-  { id: 'lock', label: 'LOCK', dx: 150, dy: 208, anchor: 'br', size: 'md', when: hasMissile },
+  { id: 'lock', label: 'LOCK', dx: 150, dy: 208, anchor: 'br', size: 'md', when: (u) => hasMissile(u) || fightsAir(u) },
+  { id: 'padlock', label: 'TRACK', dx: 150, dy: 278, anchor: 'br', size: 'sm', when: fightsAir },
   { id: 'cm', label: 'CM', dx: 250, dy: 150, anchor: 'br', size: 'md', when: (u) => u.def.countermeasures > 0 },
   { id: 'smoke', label: 'SMOKE', dx: 260, dy: 46, anchor: 'br', size: 'md', when: (u) => u.def.smoke > 0 },
   { id: 'boost', label: 'A/B', dx: 260, dy: 46, anchor: 'br', size: 'md', when: isJet },
@@ -67,7 +75,10 @@ export class Hud {
   private W = 0;
   private H = 0;
   private dpr = 1;
-  private markers: { u: Unit | Missile; x: number; y: number }[] = [];
+  private markers: { u: Unit | Missile; x: number; y: number; air: boolean }[] = [];
+  /** Label rectangles drawn this frame (x, y, w, h), so crowded marker labels drop out instead of piling up. */
+  private labels = new Float32Array(4 * 128);
+  private labelN = 0;
   private hit: { text: string; color: string; t: number } | null = null;
   private banner: { title: string; sub: string; t: number } | null = null;
   private rewards: { text: string; t: number }[] = [];
@@ -396,7 +407,11 @@ export class Hud {
     set('cm', u.domain === 'naval' ? 'DECOY' : u.domain === 'air' ? 'FLARE' : 'CM', String(u.cm));
     set('smoke', 'SMOKE', String(u.smokeCharges));
     set('sensor', this.game.sensor === 'day' ? 'DAY' : this.game.sensor === 'whot' ? 'WHOT' : 'BHOT', '');
-    set('lock', u.lock ? 'UNLOCK' : 'LOCK', '');
+    const airLock = u.lock && !(u.lock instanceof Missile) && (u.lock as Unit).domain === 'air' ? (u.lock as Unit) : null;
+    // on an aircraft LOCK walks to the next one (and unlocks after the last)
+    set('lock', airLock ? 'NEXT' : u.lock ? 'UNLOCK' : 'LOCK', airLock ? airLock.def.short : '');
+    set('padlock', 'TRACK', this.game.padlock ? 'ON' : 'OFF');
+    this.btns.get('padlock')?.classList.toggle('active', this.game.padlock);
     set('zoom', this.game.rig.zoom ? `×${this.game.rig.zoom === 1 ? (u.domain === 'air' && !isHeli(u) ? 1.5 : 4) : 10}` : 'ZOOM', '');
     set('repair', u.controls.repair ? 'STOP' : 'FIX', '');
     set('ecm', 'ECM', u.ecmOn ? 'ON' : 'OFF');
@@ -428,12 +443,9 @@ export class Hud {
 
   /** Marker hit test for tap-to-lock. */
   markerAt(x: number, y: number): Unit | Missile | null {
-    let best: Unit | Missile | null = null, bd = 44 * 44;
-    for (const m of this.markers) {
-      const d = (m.x - x) ** 2 + (m.y - y) ** 2;
-      if (d < bd) { bd = d; best = m.u; }
-    }
-    return best;
+    // a finger covers far more than a cursor; an enemy aircraft inside the radius wins over anything nearer
+    const i = pickMarker(this.markers, x, y, this.game.input.touchMode ? TAP_RADIUS.touch : TAP_RADIUS.mouse);
+    return i >= 0 ? this.markers[i].u : null;
   }
 
   hitcamRect() {
@@ -725,17 +737,31 @@ export class Hud {
     ctx.fillStyle = 'rgba(223,232,238,0.85)';
     if (!isJet(p)) ctx.fillText(`${g.rig.aimDist >= 4990 ? '----' : Math.round(g.rig.aimDist)} m`, cx + 28, cy + 14);
     // lock box and missile flight
+    this.drawGunLead(ctx, W, H);
+    this.drawSeekerRing(ctx, W, H, p);
     const lk = p.lock;
     if (lk && lk.alive) {
       const pt = { x: 0, y: 0 };
-      if (this.project(lk.pos, pt)) {
-        const s = 16 + Math.sin(this.time * 12) * (g.lockFlash > 0 ? 4 : 0);
-        ctx.strokeStyle = '#ff3b4e';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(pt.x - s, pt.y - s, s * 2, s * 2);
-        ctx.fillStyle = '#ff3b4e';
+      if (this.project(lk.pos, pt) && pt.x > -30 && pt.x < W + 30 && pt.y > -30 && pt.y < H + 30) {
+        // the bracket closes in while the seeker settles, then snaps shut with the lock tone
+        const acq = clamp(g.lockAcquire / LOCK_ACQUIRE_S, 0, 1);
+        const s = 16 + acq * 26 + Math.sin(this.time * 12) * (g.lockFlash > 0 ? 4 : 0);
+        const tracking = !(lk instanceof Missile) && !this.canMissile(p, lk as Unit);
+        const col = acq > 0 ? '#ffb020' : tracking ? '#4adede' : '#ff3b4e';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.5;
+        const k = s * 0.45;
+        ctx.beginPath();
+        for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+          const bx = pt.x + sx * s, by = pt.y + sy * s;
+          ctx.moveTo(bx - sx * k, by); ctx.lineTo(bx, by); ctx.lineTo(bx, by - sy * k);
+        }
+        ctx.stroke();
+        ctx.fillStyle = col;
         ctx.textAlign = 'center';
-        ctx.fillText('LOCK', pt.x, pt.y - s - 8);
+        ctx.font = '700 11px "Roboto Condensed", sans-serif';
+        const name = lk instanceof Missile ? '' : ` ${(lk as Unit).def.short}`;
+        ctx.fillText(`${acq > 0 ? 'LOCKING' : tracking ? 'TRACK' : 'LOCK'}${name}`, pt.x, pt.y - s - 8);
       }
     } else if (g.seekerTarget && g.seekerTarget.alive) {
       const pt = { x: 0, y: 0 };
@@ -752,6 +778,7 @@ export class Hud {
     const g = this.game;
     const p = g.player!;
     this.markers.length = 0;
+    this.labelN = 0;
     const pt = { x: 0, y: 0 };
     const cam = g.scene.camera.position;
     for (const u of g.world.units) {
@@ -760,8 +787,10 @@ export class Hud {
       if (enemy && !g.visible.has(u) && !g.spotted.has(u)) continue;
       const d = u.pos.distanceTo(cam);
       if (!enemy && d > 3000) continue;
+      const air = u.domain === 'air';
+      if (enemy && air && d > AIR_LOCK_RANGE + 2000) continue;
       _u.copy(u.pos);
-      _u.y += u.domain === 'ground' ? u.def.dims[1] + 2.5 : u.domain === 'naval' ? u.def.dims[1] + 6 : 4;
+      _u.y += u.domain === 'ground' ? u.def.dims[1] + 2.5 : u.domain === 'naval' ? u.def.dims[1] + 6 : 0;
       if (!this.project(_u, pt)) continue;
       if (pt.x < -20 || pt.x > W + 20 || pt.y < -20 || pt.y > H + 20) continue;
       const own = g.visible.has(u);
@@ -769,29 +798,22 @@ export class Hud {
       ctx.strokeStyle = col;
       ctx.fillStyle = col;
       ctx.lineWidth = 1.5;
+      if (enemy && air) {
+        this.airMarker(ctx, u, pt.x, pt.y, d, own);
+        if (d <= AIR_LOCK_RANGE) this.markers.push({ u, x: pt.x, y: pt.y, air: true });
+        continue;
+      }
       const s = enemy ? 6 : 4;
       ctx.beginPath();
-      if (u.domain === 'air') { ctx.moveTo(pt.x, pt.y + s); ctx.lineTo(pt.x - s, pt.y - s); ctx.lineTo(pt.x + s, pt.y - s); ctx.closePath(); }
+      if (air) { ctx.moveTo(pt.x, pt.y + s); ctx.lineTo(pt.x - s, pt.y - s); ctx.lineTo(pt.x + s, pt.y - s); ctx.closePath(); }
       else if (u.domain === 'naval') { ctx.rect(pt.x - s, pt.y - s * 0.6, s * 2, s * 1.2); }
       else { ctx.moveTo(pt.x, pt.y - s); ctx.lineTo(pt.x + s, pt.y); ctx.lineTo(pt.x, pt.y + s); ctx.lineTo(pt.x - s, pt.y); ctx.closePath(); }
       enemy ? ctx.stroke() : ctx.fill();
       if (enemy && d < 6000) {
         ctx.textAlign = 'center';
         ctx.font = '600 10px "Roboto Condensed", sans-serif';
-        ctx.fillText(`${u.def.short} ${d < 1000 ? Math.round(d) + 'm' : (d / 1000).toFixed(1) + 'km'}`, pt.x, pt.y - 12);
-        this.markers.push({ u, x: pt.x, y: pt.y });
-        // air target gun lead
-        if (u.domain === 'air' && d < 2500 && (p.domain === 'air' || p.def.cls === 'spaa' || p.domain === 'naval')) {
-          const gun = p.weapons.find((w) => w.def.kind === 'auto' || w.def.kind === 'gun');
-          const sh = gun && p.currentShell(gun);
-          if (sh) {
-            const tof = d / sh.speed;
-            _u.copy(u.pos).addScaledVector(u.vel, tof);
-            _u.y += 0.5 * 9.81 * tof * tof * 0.6;
-            const lp = { x: 0, y: 0 };
-            if (this.project(_u, lp)) { ctx.beginPath(); ctx.arc(lp.x, lp.y, 5, 0, Math.PI * 2); ctx.stroke(); ctx.beginPath(); ctx.moveTo(pt.x, pt.y); ctx.lineTo(lp.x, lp.y); ctx.globalAlpha = 0.4; ctx.stroke(); ctx.globalAlpha = 1; }
-          }
-        }
+        if (this.labelFree(pt.x, pt.y - 12, 64, 12)) ctx.fillText(`${u.def.short} ${d < 1000 ? Math.round(d) + 'm' : (d / 1000).toFixed(1) + 'km'}`, pt.x, pt.y - 12);
+        this.markers.push({ u, x: pt.x, y: pt.y, air: false });
       }
     }
     // installations: always known (fixed sites), labelled out to 8 km
@@ -824,8 +846,200 @@ export class Hud {
       ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
       ctx.moveTo(pt.x - 10, pt.y); ctx.lineTo(pt.x + 10, pt.y);
       ctx.stroke();
-      this.markers.push({ u: m, x: pt.x, y: pt.y });
+      this.markers.push({ u: m, x: pt.x, y: pt.y, air: false });
     }
+    this.drawEdgeArrows(ctx, W, H);
+  }
+
+  /**
+   * Reserve a centred label box for this frame. Returns false when it would overlap one already drawn, unless
+   * `force` (aircraft labels always draw, and still claim their space so ground labels make way).
+   */
+  private labelFree(cx: number, cy: number, w: number, h: number, force = false) {
+    const L = this.labels, x0 = cx - w / 2, y0 = cy - h / 2;
+    if (!force) {
+      for (let i = 0; i < this.labelN; i++) {
+        const o = i * 4;
+        if (x0 < L[o] + L[o + 2] && L[o] < x0 + w && y0 < L[o + 1] + L[o + 3] && L[o + 1] < y0 + h) return false;
+      }
+    }
+    if (this.labelN < L.length / 4) { const o = this.labelN++ * 4; L[o] = x0; L[o + 1] = y0; L[o + 2] = w; L[o + 3] = h; }
+    return true;
+  }
+
+  /** Whether the player carries a missile that can be fired at this target. */
+  private canMissile(p: Unit, t: Unit) {
+    return p.weapons.some((w) => w.def.kind === 'missile' && w.ammo > 0 && w.def.targets.includes(t.domain));
+  }
+
+  /**
+   * High-visibility enemy aircraft marker: a diamond bracket that stays readable against sky and terrain, with the
+   * type, range, speed and closure rate (+ closing, - opening) underneath.
+   */
+  private airMarker(ctx: CanvasRenderingContext2D, u: Unit, x: number, y: number, d: number, own: boolean) {
+    const p = this.game.player!;
+    const s = 11;
+    ctx.save();
+    ctx.lineWidth = 2;
+    ctx.shadowColor = 'rgba(0,0,0,0.85)';
+    ctx.shadowBlur = 4;
+    ctx.beginPath();
+    ctx.moveTo(x, y - s); ctx.lineTo(x + s, y); ctx.lineTo(x, y + s); ctx.lineTo(x - s, y); ctx.closePath();
+    ctx.stroke();
+    ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+    _e.subVectors(p.pos, u.pos);
+    const closure = _e.lengthSq() > 1 ? (u.vel.dot(_e) - p.vel.dot(_e)) / _e.length() : 0;
+    ctx.textAlign = 'center';
+    // the locked aircraft is named by its lock bracket; the others carry the type above the diamond
+    if (u !== p.lock && this.labelFree(x, y - s - 9, 56, 12, true)) {
+      ctx.font = '700 11px "Roboto Condensed", sans-serif';
+      ctx.fillText(u.def.short, x, y - s - 9);
+    }
+    // range and closure (km/h, + closing) on one line under the diamond
+    if (this.labelFree(x, y + s + 9, 84, 11, true)) {
+      ctx.font = '600 10px "Roboto Mono", monospace';
+      ctx.globalAlpha = own ? 1 : 0.75;
+      ctx.fillText(`${(d / 1000).toFixed(1)}km ${closure >= 0 ? '▸+' : '◂-'}${Math.abs(Math.round(closure * 3.6))}`, x, y + s + 9);
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Gun lead pip on an aircraft: a pulsing circle where the burst has to go, joined to the aircraft by a dashed line.
+   * Green with IN SOLUTION when the sight covers it, amber while it does not.
+   */
+  private drawGunLead(ctx: CanvasRenderingContext2D, W: number, H: number) {
+    const sol = this.game.gunSol;
+    if (!sol.target || !sol.target.alive) return;
+    const lp = { x: 0, y: 0 }, tp = { x: 0, y: 0 };
+    if (!this.project(sol.lead, lp) || lp.x < -40 || lp.x > W + 40 || lp.y < -40 || lp.y > H + 40) return;
+    const col = sol.on ? '#38f27a' : '#ffb020';
+    const r = 9 + Math.sin(this.time * 9) * 2.5;
+    ctx.save();
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.lineWidth = 2;
+    ctx.shadowColor = 'rgba(0,0,0,0.7)';
+    ctx.shadowBlur = 3;
+    ctx.beginPath();
+    ctx.arc(lp.x, lp.y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillRect(lp.x - 1.5, lp.y - 1.5, 3, 3);
+    if (this.project(sol.target.pos, tp)) {
+      ctx.setLineDash(_dash);
+      ctx.lineWidth = 1.2;
+      ctx.globalAlpha = 0.75;
+      ctx.beginPath();
+      ctx.moveTo(tp.x, tp.y);
+      ctx.lineTo(lp.x, lp.y);
+      ctx.stroke();
+      ctx.setLineDash(_solid);
+      ctx.globalAlpha = 1;
+    }
+    // the sight itself changes colour so the call is readable without looking away from the target
+    const cx = W / 2, cy = H / 2;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 30, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.font = '800 12px "Roboto Condensed", sans-serif';
+    ctx.fillText(sol.on ? 'IN SOLUTION' : 'LEAD', cx, cy + 44);
+    ctx.font = '600 10px "Roboto Mono", monospace';
+    ctx.fillText(`${sol.tof.toFixed(1)}s`, cx, cy + 57);
+    ctx.restore();
+  }
+
+  /** Missile seeker field of view: a ring at the lock weapon's cone, shown until a lock is held. */
+  private drawSeekerRing(ctx: CanvasRenderingContext2D, W: number, H: number, p: Unit) {
+    const g = this.game;
+    if (p.lock && g.lockAcquire <= 0) return;
+    const w = g.airMissile();
+    if (!w || !w.def.missile) return;
+    const cam = g.scene.camera as THREE.PerspectiveCamera;
+    const half = (cam.fov * Math.PI) / 360;
+    const cone = (w.def.missile.lockCone * Math.PI) / 180;
+    const r = Math.min(Math.min(W, H) * 0.46, (Math.tan(Math.min(cone, 1.3)) / Math.tan(half)) * (H / 2));
+    ctx.save();
+    ctx.strokeStyle = g.lockAcquire > 0 ? 'rgba(255,176,32,0.8)' : 'rgba(223,232,238,0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash(_dash);
+    ctx.beginPath();
+    ctx.arc(W / 2, H / 2, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash(_solid);
+    ctx.restore();
+  }
+
+  /**
+   * Edge arrows for what matters but is off screen: the locked target, then the three nearest hostile aircraft or
+   * missiles inbound on the player. Each arrow points the way to turn and carries the range.
+   */
+  private drawEdgeArrows(ctx: CanvasRenderingContext2D, W: number, H: number) {
+    const g = this.game;
+    const p = g.player!;
+    for (const e of _edge) { e.t = null; e.d = Infinity; }
+    const offer = (t: Unit | Missile, d: number) => {
+      if (t === p.lock || this.onScreen(t.pos, W, H)) return;
+      for (let i = 0; i < EDGE_MAX; i++) {
+        if (d < _edge[i].d) {
+          for (let j = EDGE_MAX - 1; j > i; j--) { _edge[j].t = _edge[j - 1].t; _edge[j].d = _edge[j - 1].d; }
+          _edge[i].t = t; _edge[i].d = d;
+          return;
+        }
+      }
+    };
+    for (const u of g.world.units) {
+      if (!u.alive || u.team === p.team || u.domain !== 'air' || u.scripted) continue;
+      if (!g.visible.has(u) && !g.spotted.has(u)) continue;
+      const d = u.pos.distanceTo(p.pos);
+      if (d < AIR_LOCK_RANGE) offer(u, d);
+    }
+    for (let i = 0; i < g.world.missiles.count; i++) {
+      const m = g.world.missiles.items[i];
+      if (m.alive && m.team !== p.team && m.target === p) offer(m, m.pos.distanceTo(p.pos));
+    }
+    const lk = p.lock;
+    if (lk && lk.alive && !this.onScreen(lk.pos, W, H)) this.edgeArrow(ctx, W, H, lk.pos, '#ffb020', 'LOCK', lk.pos.distanceTo(p.pos));
+    for (const e of _edge) {
+      if (!e.t) continue;
+      this.edgeArrow(ctx, W, H, e.t.pos, e.t instanceof Missile ? '#ff3b4e' : 'rgba(255,59,78,0.85)', e.t instanceof Missile ? 'MSL' : (e.t as Unit).def.short, e.d);
+    }
+  }
+
+  private onScreen(pos: THREE.Vector3, W: number, H: number) {
+    const pt = { x: 0, y: 0 };
+    return this.project(pos, pt) && pt.x >= 0 && pt.x <= W && pt.y >= 0 && pt.y <= H;
+  }
+
+  private edgeArrow(ctx: CanvasRenderingContext2D, W: number, H: number, pos: THREE.Vector3, col: string, label: string, d: number) {
+    const cam = this.game.scene.camera;
+    _e.copy(pos).applyMatrix4(cam.matrixWorldInverse);
+    // camera space: +x right, +y up, -z ahead; behind the camera the direction still reads as "turn this way"
+    let ax = _e.x, ay = -_e.y;
+    if (Math.abs(ax) + Math.abs(ay) < 1e-3) ax = 1;
+    const a = Math.atan2(ay, ax);
+    const mx = W / 2 - 64, my = H / 2 - 56;
+    const k = Math.min(mx / Math.max(1e-3, Math.abs(Math.cos(a))), my / Math.max(1e-3, Math.abs(Math.sin(a))));
+    const x = W / 2 + Math.cos(a) * k, y = H / 2 + Math.sin(a) * k;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = col;
+    ctx.shadowColor = 'rgba(0,0,0,0.8)';
+    ctx.shadowBlur = 4;
+    ctx.save();
+    ctx.rotate(a);
+    ctx.beginPath();
+    ctx.moveTo(14, 0); ctx.lineTo(-6, -10); ctx.lineTo(-2, 0); ctx.lineTo(-6, 10); ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    ctx.textAlign = 'center';
+    ctx.font = '700 10px "Roboto Condensed", sans-serif';
+    const ty = Math.sin(a) > 0.3 ? -20 : 22;
+    ctx.fillText(label, 0, ty);
+    ctx.font = '600 9px "Roboto Mono", monospace';
+    ctx.fillText(d < 1000 ? `${Math.round(d)}m` : `${(d / 1000).toFixed(1)}km`, 0, ty + (ty < 0 ? -11 : 11));
+    ctx.restore();
   }
 
   /** Letterbox and caption over the slow-motion kill cam. */

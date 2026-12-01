@@ -246,6 +246,83 @@ async function overlaps(page) {
     await page.close();
   }
 
+  // ---------------------------------------------------------------- 4c. battle density and air targeting (SPAA vs a jet, real taps)
+  {
+    const page = await newPage(915, 412);
+    await page.goto(BASE);
+    await page.waitForSelector('.menu-grid');
+    await page.evaluate(() => __apex.startBattle({
+      mode: 'ops', map: 'hormuz', tod: 'noon', seed: 5, group: { ground: 'skyranger', air: 'f35a', naval: 'ddg3' }, start: 'ground',
+      scale: 44, skill: 'veteran', domains: ['ground', 'air', 'naval'], reserve: [78, 78], timeLimit: 1200,
+    }));
+    await page.waitForFunction(() => window.__apex.game && window.__apex.game.player, null, { timeout: 60000 });
+    await page.waitForTimeout(1500);
+    const dens = await page.evaluate(() => { const g = __apex.game; g.advance(12); return { alive: g.world.units.filter((u) => u.alive).length, air: g.world.units.filter((u) => u.alive && u.domain === 'air').length }; });
+    ok('density: Intense battle keeps 30+ units in play', dens.alive >= 30, `${dens.alive} alive, ${dens.air} aircraft`);
+    // an enemy jet crossing 1.3 km ahead of the Skyranger; every other unit holds fire so the check measures the player's guns
+    const setup = `(() => {
+      const g = __apex.game, p = g.player;
+      for (const u of g.world.units) if (u !== p) u.holdFire = true;
+      const jet = g.world.units.find((u) => u.alive && u.team === 1 && u.domain === 'air' && !u.def.air.heli && !u.scripted && u.cat < 0);
+      // (re)start the jet on a crossing line 1.1 km ahead of the Skyranger
+      window.__place = () => {
+        const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+        jet.pos.set(p.pos.x + fx * 1100 - fz * 250, g.world.terrain.surfaceAt(p.pos.x + fx * 1100, p.pos.z + fz * 1100) + 240, p.pos.z + fz * 1100 + fx * 250);
+        jet.prevPos.copy(jet.pos);
+        jet.vel.set(fz, 0, -fx).multiplyScalar(160);
+        jet.heading = Math.atan2(fz, -fx);
+        jet.quat.setFromAxisAngle({ x: 0, y: 1, z: 0 }, jet.heading);
+      };
+      window.__place();
+      g.visible.add(jet);
+      // the target flies a steady crossing line (no jinking), so the check measures the lead, not the AI's evasion
+      const line = jet.vel.clone().normalize(), think = g.ai.step;
+      g.ai.step = (u, dt) => { if (u !== jet) return think(u, dt); u.controls.aim.copy(line); u.controls.throttle = 0.6; u.controls.afterburner = false; u.controls.fire[0] = u.controls.fire[1] = u.controls.fire[2] = false; };
+      g.aimAt(jet.pos, 0);
+      window.__jet = jet;
+      return jet.def.id;
+    })()`;
+    const jetId = await page.evaluate(setup);
+    await page.waitForTimeout(400);
+    const btn = async (id) => { const b = await page.$(`#hud .btn[data-id="${id}"]`); if (!b) return null; const r = await b.boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
+    const lockBtn = await btn('lock'), trackBtn = await btn('padlock');
+    ok('air targeting: SPAA shows LOCK and TRACK buttons', !!lockBtn && !!trackBtn);
+    if (lockBtn) await page.touchscreen.tap(lockBtn.x, lockBtn.y);
+    await page.waitForTimeout(900);
+    const lk = await page.evaluate(() => { const g = __apex.game; return { lock: g.player.lock === window.__jet, acquiring: g.lockAcquire, label: document.querySelector('#hud .btn[data-id="lock"] .bl').textContent, sol: g.gunSol.target === window.__jet, markers: g.hud.markers.filter((m) => m.air).length }; });
+    ok('air targeting: LOCK button locks the crossing jet and the tone settles', lk.lock && lk.acquiring <= 0, `${jetId}, button now ${lk.label}`);
+    ok('air targeting: aircraft marker and gun solution on the jet', lk.markers > 0 && lk.sol, `${lk.markers} air markers`);
+    await page.screenshot({ path: `${OUT}/e2e-air-lock.png` });
+    // unlock, then a finger tap near (not on) the jet's marker picks it up again
+    await page.evaluate(() => { __apex.game.player.lock = null; __apex.game.hud.refreshLabels(); });
+    await page.waitForTimeout(200);
+    const mk = await page.evaluate(() => { const m = __apex.game.hud.markers.find((x) => x.u === window.__jet); return m ? { x: m.x, y: m.y } : null; });
+    if (mk) await page.touchscreen.tap(Math.min(900, mk.x + 40), Math.max(20, mk.y + 30));
+    await page.waitForTimeout(300);
+    ok('air targeting: a tap 50 px off the marker still locks the jet', mk && await page.evaluate(() => __apex.game.player.lock === window.__jet), mk ? `marker at ${Math.round(mk.x)},${Math.round(mk.y)}` : 'marker off screen');
+    if (trackBtn) await page.touchscreen.tap(trackBtn.x, trackBtn.y);
+    await page.waitForTimeout(200);
+    ok('air targeting: TRACK toggles the padlock camera', await page.evaluate(() => __apex.game.padlock));
+    // fire on the lead: re-aim at the lead point a few times a second, as a player holding the pip would
+    const hp0 = await page.evaluate(() => { const g = __apex.game; window.__hits = 0; g.world.bus.on('report', (r) => { if (r.attacker === g.player && r.unit === window.__jet) window.__hits++; }); g.world.bus.on('kill', ({ killer, victim }) => { if (killer === g.player && victim === window.__jet) window.__hits++; }); return window.__jet.hp; });
+    let inSol = false;
+    await page.evaluate(() => { window.__place(); const g = __apex.game; g.aimAt(window.__jet.pos, 0); });
+    await page.waitForTimeout(600);
+    await page.evaluate(() => __apex.game.input.held.add('fire'));
+    for (let i = 0; i < 30; i++) {
+      const s = await page.evaluate(() => { const g = __apex.game; if (window.__jet.alive && g.gunSol.target) g.aimAt(g.gunSol.lead, 0); return { on: g.gunSol.on, alive: window.__jet.alive }; });
+      inSol = inSol || s.on;
+      if (i === 6) await page.screenshot({ path: `${OUT}/e2e-air-lead.png` });
+      if (!s.alive) break;
+      await page.waitForTimeout(150);
+    }
+    await page.evaluate(() => __apex.game.input.held.delete('fire'));
+    const end = await page.evaluate(() => ({ hits: window.__hits, hp: window.__jet.hp, alive: window.__jet.alive }));
+    ok('air targeting: reticle reaches IN SOLUTION on the lead pip', inSol);
+    ok('air targeting: firing on the lead pip scores hits on the jet', end.hits > 0 || end.hp < hp0 || !end.alive, `${end.hits} hits, hp ${Math.round(hp0)} → ${Math.round(end.hp)}${end.alive ? '' : ' (killed)'}`);
+    await page.close();
+  }
+
   // ---------------------------------------------------------------- 4b. boot camp: every step is driven by real actions
   {
     const page = await newPage(844, 390);
@@ -551,13 +628,15 @@ async function overlaps(page) {
     await page.waitForTimeout(1500);
     const s0 = await page.evaluate(() => ({ player: !!__apex.game.player, blue: __apex.game.world.units.filter((u) => u.alive && u.team === 0).length, red: __apex.game.world.units.filter((u) => u.alive && u.team === 1).length }));
     ok('spectator: both sides are AI and no player vehicle is spawned', !s0.player && s0.blue > 4 && s0.red > 4, JSON.stringify(s0));
+    // the camera is read straight after each tap: in a dense battle the auto director can cut to a missile at any
+    // moment before the first tap (which hands control to the viewer)
     const seen = [];
     for (let i = 0; i < 5; i++) {
+      await page.locator('#hud .hud-top-right [data-id="spec-cam"]').tap();
       const mode = await page.evaluate(() => __apex.game.spectator.mode);
       seen.push(mode);
       await page.waitForTimeout(700);
       await page.screenshot({ path: `${OUT}/e2e-spectate-${mode}.png` });
-      await page.locator('#hud .hud-top-right [data-id="spec-cam"]').tap();
     }
     ok('spectator: CAM cycles track, cockpit, missile, deck and free', ['track', 'cockpit', 'missile', 'deck', 'free'].every((m) => seen.includes(m)), seen.join(' '));
     const f0 = await page.evaluate(() => __apex.game.spectator.focus.id);

@@ -182,7 +182,7 @@ export class Input {
 
   private static KEYMAP: Record<string, string> = {
     Space: 'fire', KeyQ: 'fire2', KeyE: 'fire3', KeyF: 'cm', KeyG: 'smoke', KeyR: 'repair', KeyV: 'zoom', KeyT: 'sensor',
-    KeyL: 'lock', ShiftLeft: 'boost', ControlLeft: 'brake', KeyX: 'cycle', KeyH: 'swap', KeyC: 'camera', KeyB: 'shell', Escape: 'pause', KeyM: 'map', KeyZ: 'down', KeyY: 'wheel', KeyN: 'dive', KeyU: 'surface', KeyJ: 'ecm', Digit7: 'call-fpv', Digit8: 'call-awacs', Digit9: 'call-barrage', Digit0: 'call-strike',
+    KeyL: 'lock', KeyP: 'padlock', ShiftLeft: 'boost', ControlLeft: 'brake', KeyX: 'cycle', KeyH: 'swap', KeyC: 'camera', KeyB: 'shell', Escape: 'pause', KeyM: 'map', KeyZ: 'down', KeyY: 'wheel', KeyN: 'dive', KeyU: 'surface', KeyJ: 'ecm', Digit7: 'call-fpv', Digit8: 'call-awacs', Digit9: 'call-barrage', Digit0: 'call-strike',
   };
   private onKey = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement)?.tagName === 'INPUT') return;

@@ -1,11 +1,12 @@
 /**
- * Draw-call and frame audit: a 32-unit combined-arms battle at each quality preset, sampled from several camera
- * positions over 30 s of battle. Fails if any sample exceeds the 120 draw-call budget.
+ * Draw-call and frame audit: a combined-arms battle at each quality preset's largest scale (Low 32, Medium 44,
+ * High/Ultra 60 "Massive"), sampled from several camera positions over 30 s of battle. Fails if any sample exceeds the 120 draw-call budget.
  *   BASE=http://127.0.0.1:4173 node scripts/drawcall-audit.cjs
  */
 const { chromium } = require('playwright');
 const BASE = process.env.BASE || 'http://localhost:5173';
 const BUDGET = 120;
+const SCALE = { low: 32, medium: 44, high: 60, ultra: 60 };
 (async () => {
   const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   let worst = 0;
@@ -17,10 +18,10 @@ const BUDGET = 120;
     await page.evaluate((q) => { __apex.save.data.settings.quality = q; __apex.save.save(); }, quality);
     await page.reload();
     await page.waitForSelector('.menu-grid');
-    await page.evaluate(() => __apex.startBattle({
+    await page.evaluate((scale) => __apex.startBattle({
       mode: 'skirmish', map: 'hormuz', tod: 'noon', seed: 7, group: { ground: 'm1a2sep3', air: 'a10c', naval: 'visby' }, start: 'ground',
-      scale: 32, skill: 'veteran', domains: ['ground', 'air', 'naval'], reserve: [20, 20], timeLimit: 1200, weather: 'squall',
-    }));
+      scale, skill: 'veteran', domains: ['ground', 'air', 'naval'], reserve: [Math.round(scale * 1.5 + 12), Math.round(scale * 1.5 + 12)], timeLimit: 1200, weather: 'squall',
+    }), SCALE[quality]);
     await page.waitForFunction(() => window.__apex.game && window.__apex.game.player, null, { timeout: 60000 });
     const sample = async (label, setup) => {
       await page.evaluate(setup);

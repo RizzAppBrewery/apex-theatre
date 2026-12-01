@@ -64,26 +64,26 @@ const S = (s: ShellDef) => (SHELLS[s.id] = s);
 
 // --- 120/125 mm tank rounds
 S({ id: 'm829a4', name: 'M829A4 APFSDS', type: 'APFSDS', caliber: 120, speed: 1650, pen: 720, penLoss: 0.05, drag: 0.000035, explosive: 0, dmg: 260, prox: 0, tracer: 0xffd27a });
-S({ id: 'm830a1', name: 'M830A1 MPAT', type: 'MPAT', caliber: 120, speed: 1410, pen: 480, penLoss: 0, drag: 0.00011, explosive: 3.2, dmg: 220, prox: 9, tracer: 0xffb36b });
+S({ id: 'm830a1', name: 'M830A1 MPAT', type: 'MPAT', caliber: 120, speed: 1410, pen: 480, penLoss: 0, drag: 0.00011, explosive: 3.2, dmg: 220, prox: 11, tracer: 0xffb36b });
 S({ id: 'dm73', name: 'DM73 APFSDS', type: 'APFSDS', caliber: 120, speed: 1750, pen: 700, penLoss: 0.045, drag: 0.000033, explosive: 0, dmg: 250, prox: 0, tracer: 0xffd27a });
-S({ id: 'dm11', name: 'DM11 HE-ABM', type: 'MPAT', caliber: 120, speed: 1100, pen: 60, penLoss: 0, drag: 0.00012, explosive: 3.0, dmg: 200, prox: 10, tracer: 0xffa060 });
+S({ id: 'dm11', name: 'DM11 HE-ABM', type: 'MPAT', caliber: 120, speed: 1100, pen: 60, penLoss: 0, drag: 0.00012, explosive: 3.0, dmg: 200, prox: 11, tracer: 0xffa060 });
 S({ id: '3bm60', name: '3BM60 Svinets-2', type: 'APFSDS', caliber: 125, speed: 1660, pen: 680, penLoss: 0.055, drag: 0.000038, explosive: 0, dmg: 255, prox: 0, tracer: 0xffd27a });
 S({ id: '3of26', name: '3OF26 HE-FRAG', type: 'HE', caliber: 125, speed: 850, pen: 50, penLoss: 0, drag: 0.00012, explosive: 3.4, dmg: 230, prox: 0, tracer: 0xffa060 });
 S({ id: 'k279', name: 'K279 APFSDS', type: 'APFSDS', caliber: 120, speed: 1780, pen: 690, penLoss: 0.05, drag: 0.000034, explosive: 0, dmg: 250, prox: 0, tracer: 0xffd27a });
 S({ id: 'ofl120', name: 'OFL 120 F2 APFSDS', type: 'APFSDS', caliber: 120, speed: 1790, pen: 650, penLoss: 0.05, drag: 0.000034, explosive: 0, dmg: 250, prox: 0, tracer: 0xffd27a });
-S({ id: 'oecc120', name: 'OECC 120 HEAT-MP', type: 'HEAT', caliber: 120, speed: 1100, pen: 560, penLoss: 0, drag: 0.0001, explosive: 2.4, dmg: 215, prox: 7, tracer: 0xffb36b });
-S({ id: 'k280', name: 'K280 HEAT-MP', type: 'HEAT', caliber: 120, speed: 1140, pen: 600, penLoss: 0, drag: 0.0001, explosive: 2.6, dmg: 220, prox: 8, tracer: 0xffb36b });
+S({ id: 'oecc120', name: 'OECC 120 HEAT-MP', type: 'HEAT', caliber: 120, speed: 1100, pen: 560, penLoss: 0, drag: 0.0001, explosive: 2.4, dmg: 215, prox: 9, tracer: 0xffb36b });
+S({ id: 'k280', name: 'K280 HEAT-MP', type: 'HEAT', caliber: 120, speed: 1140, pen: 600, penLoss: 0, drag: 0.0001, explosive: 2.6, dmg: 220, prox: 9, tracer: 0xffb36b });
 // --- autocannons
 S({ id: '25apds', name: 'M919 25mm APFSDS-T', type: 'APFSDS', caliber: 25, speed: 1390, pen: 105, penLoss: 0.12, drag: 0.0006, explosive: 0, dmg: 22, prox: 0, tracer: 0xff6b4a });
 S({ id: '25he', name: 'M792 25mm HEI-T', type: 'HE', caliber: 25, speed: 1100, pen: 8, penLoss: 0, drag: 0.0009, explosive: 0.03, dmg: 26, prox: 0, tracer: 0xff6b4a });
 S({ id: '30apds', name: '30mm APDS-T', type: 'APFSDS', caliber: 30, speed: 1120, pen: 65, penLoss: 0.12, drag: 0.0007, explosive: 0, dmg: 26, prox: 0, tracer: 0xff6b4a });
-S({ id: '30he', name: '30mm HE-FRAG-T', type: 'HE', caliber: 30, speed: 960, pen: 8, penLoss: 0, drag: 0.0009, explosive: 0.05, dmg: 30, prox: 3, tracer: 0xff6b4a });
+S({ id: '30he', name: '30mm HE-FRAG-T', type: 'HE', caliber: 30, speed: 960, pen: 8, penLoss: 0, drag: 0.0009, explosive: 0.05, dmg: 30, prox: 6, tracer: 0xff6b4a });
 S({ id: '30gau', name: 'PGU-14 API', type: 'API', caliber: 30, speed: 1010, pen: 70, penLoss: 0.1, drag: 0.0006, explosive: 0.01, dmg: 34, prox: 0, tracer: 0xffe08a });
 S({ id: '30m230', name: 'M789 HEDP', type: 'HEAT', caliber: 30, speed: 805, pen: 50, penLoss: 0, drag: 0.001, explosive: 0.03, dmg: 30, prox: 0, tracer: 0xffe08a });
-S({ id: '30prox', name: 'XM1211 30mm HEP', type: 'HEVT', caliber: 30, speed: 1080, pen: 12, penLoss: 0, drag: 0.0008, explosive: 0.06, dmg: 30, prox: 4, tracer: 0xff6b4a });
+S({ id: '30prox', name: 'XM1211 30mm HEP', type: 'HEVT', caliber: 30, speed: 1080, pen: 12, penLoss: 0, drag: 0.0008, explosive: 0.06, dmg: 30, prox: 8, tracer: 0xff6b4a });
 S({ id: '20pgu', name: '20mm PGU-28', type: 'API', caliber: 20, speed: 1030, pen: 24, penLoss: 0.15, drag: 0.0009, explosive: 0.01, dmg: 18, prox: 0, tracer: 0xffe08a });
 S({ id: '27bk', name: '27mm HEI', type: 'HE', caliber: 27, speed: 1025, pen: 20, penLoss: 0.1, drag: 0.0009, explosive: 0.03, dmg: 22, prox: 0, tracer: 0xffe08a });
-S({ id: '35ahead', name: '35mm AHEAD', type: 'HEVT', caliber: 35, speed: 1050, pen: 10, penLoss: 0, drag: 0.0008, explosive: 0.05, dmg: 30, prox: 6, tracer: 0xff6b4a });
+S({ id: '35ahead', name: '35mm AHEAD', type: 'HEVT', caliber: 35, speed: 1050, pen: 10, penLoss: 0, drag: 0.0008, explosive: 0.05, dmg: 30, prox: 10, tracer: 0xff6b4a });
 S({ id: '40apfsds', name: '40mm APFSDS-T', type: 'APFSDS', caliber: 40, speed: 1500, pen: 140, penLoss: 0.1, drag: 0.0004, explosive: 0, dmg: 40, prox: 0, tracer: 0xff6b4a });
 S({ id: '127mg', name: '12.7mm API', type: 'API', caliber: 12.7, speed: 890, pen: 20, penLoss: 0.2, drag: 0.0012, explosive: 0, dmg: 10, prox: 0, tracer: 0xff6b4a });
 S({ id: '20ciws', name: 'Mk 244 20mm ELC', type: 'AP', caliber: 20, speed: 1110, pen: 30, penLoss: 0.15, drag: 0.0008, explosive: 0, dmg: 16, prox: 0, tracer: 0xffd080 });
@@ -92,8 +92,8 @@ S({ id: '127he', name: '5"/62 HE-VT', type: 'HEVT', caliber: 127, speed: 810, pe
 S({ id: '127sap', name: '5"/62 SAP', type: 'SAP', caliber: 127, speed: 810, pen: 95, penLoss: 0.03, drag: 0.00008, explosive: 1.8, dmg: 380, prox: 0, tracer: 0xffa060 });
 S({ id: '155lrlap', name: '155mm HE', type: 'HE', caliber: 155, speed: 830, pen: 60, penLoss: 0, drag: 0.00007, explosive: 9, dmg: 480, prox: 0, tracer: 0xffa060 });
 S({ id: '130he', name: '130mm HE', type: 'HEVT', caliber: 130, speed: 850, pen: 45, penLoss: 0, drag: 0.00009, explosive: 4, dmg: 340, prox: 14, tracer: 0xffa060 });
-S({ id: '76he', name: '76mm HE-VT', type: 'HEVT', caliber: 76, speed: 925, pen: 25, penLoss: 0, drag: 0.00018, explosive: 0.75, dmg: 140, prox: 9, tracer: 0xffa060 });
-S({ id: '57he', name: '57mm 3P', type: 'HEVT', caliber: 57, speed: 1025, pen: 18, penLoss: 0, drag: 0.00025, explosive: 0.42, dmg: 90, prox: 7, tracer: 0xffa060 });
+S({ id: '76he', name: '76mm HE-VT', type: 'HEVT', caliber: 76, speed: 925, pen: 25, penLoss: 0, drag: 0.00018, explosive: 0.75, dmg: 140, prox: 11, tracer: 0xffa060 });
+S({ id: '57he', name: '57mm 3P', type: 'HEVT', caliber: 57, speed: 1025, pen: 18, penLoss: 0, drag: 0.00025, explosive: 0.42, dmg: 90, prox: 10, tracer: 0xffa060 });
 
 export const WEAPONS: Record<string, WeaponDef> = {};
 const W = (w: WeaponDef) => (WEAPONS[w.id] = w);
@@ -147,8 +147,8 @@ M('r77m', 'R-77M', { seeker: 'active', speed: 1200, boostTime: 8, maxG: 40, rang
 M('r74m2', 'R-74M2', { seeker: 'ir', speed: 850, boostTime: 5, maxG: 55, range: 9000, minRange: 300, pen: 0, explosive: 7.4, prox: 8, lockCone: 75, navN: 4 }, ['air'], 1.0, 120);
 M('meteor', 'MBDA Meteor', { seeker: 'active', speed: 1300, boostTime: 14, maxG: 35, range: 55000, minRange: 1000, pen: 0, explosive: 20, prox: 12, lockCone: 60, navN: 4 }, ['air'], 1.5);
 M('iris', 'IRIS-T', { seeker: 'ir', speed: 900, boostTime: 5, maxG: 55, range: 10000, minRange: 300, pen: 0, explosive: 11, prox: 9, lockCone: 90, navN: 4 }, ['air'], 1.0, 127);
-M('igla', '9K338 Igla-S', { seeker: 'ir', speed: 600, boostTime: 3, maxG: 22, range: 6000, minRange: 300, pen: 0, explosive: 2.5, prox: 4, lockCone: 30, navN: 4 }, ['air'], 1.0, 72);
-M('stinger', 'AIM-92 Stinger', { seeker: 'ir', speed: 650, boostTime: 3, maxG: 25, range: 6000, minRange: 200, pen: 0, explosive: 3, prox: 4, lockCone: 30, navN: 4 }, ['air'], 1.0, 70);
+M('igla', '9K338 Igla-S', { seeker: 'ir', speed: 600, boostTime: 3, maxG: 22, range: 6000, minRange: 300, pen: 0, explosive: 2.5, prox: 4, lockCone: 45, navN: 4 }, ['air'], 1.0, 72);
+M('stinger', 'AIM-92 Stinger', { seeker: 'ir', speed: 650, boostTime: 3, maxG: 25, range: 6000, minRange: 200, pen: 0, explosive: 3, prox: 4, lockCone: 45, navN: 4 }, ['air'], 1.0, 70);
 // AGM / ASM
 M('maverick', 'AGM-65G Maverick', { seeker: 'ir', speed: 320, boostTime: 3.5, maxG: 15, range: 15000, minRange: 600, pen: 900, explosive: 38, prox: 0, lockCone: 15, navN: 3 }, ['ground', 'naval'], 1.2, 300);
 M('brimstone', 'Brimstone 2', { seeker: 'radar', speed: 450, boostTime: 3, maxG: 20, range: 20000, minRange: 500, pen: 1000, explosive: 6, prox: 0, topAttack: true, lockCone: 20, navN: 4, tandem: true }, ['ground', 'naval'], 0.5);
@@ -180,7 +180,7 @@ M('excalibur', 'M982 Excalibur 155mm', { seeker: 'gps', speed: 300, boostTime: 0
 W({ id: 'gbu12', name: 'GBU-12 Paveway II', kind: 'bomb', caliber: 273, reload: 1.0, bombGuided: true, spread: 0, targets: ['ground', 'naval'], range: 8000, sound: 'bomb', missile: { seeker: 'laser', speed: 0, boostTime: 0, maxG: 4, range: 8000, minRange: 300, pen: 200, explosive: 87, prox: 0, lockCone: 60, navN: 3 } });
 M('ram', 'RIM-116 RAM', { seeker: 'ir', speed: 750, boostTime: 3, maxG: 40, range: 9000, minRange: 300, pen: 0, explosive: 11, prox: 6, lockCone: 180, navN: 4 }, ['air'], 1.5, 127);
 M('57e6', '57E6 SAM', { seeker: 'saclos', speed: 1100, boostTime: 2, maxG: 35, range: 20000, minRange: 1000, pen: 0, explosive: 20, prox: 9, lockCone: 60, navN: 4 }, ['air'], 1.5, 170);
-M('vshorad', 'Stinger Pod SAM', { seeker: 'ir', speed: 700, boostTime: 3, maxG: 30, range: 8000, minRange: 200, pen: 0, explosive: 3, prox: 5, lockCone: 45, navN: 4 }, ['air'], 1.5, 70);
+M('vshorad', 'Stinger Pod SAM', { seeker: 'ir', speed: 700, boostTime: 3, maxG: 30, range: 8000, minRange: 200, pen: 0, explosive: 3, prox: 5, lockCone: 50, navN: 4 }, ['air'], 1.5, 70);
 
 // Bombs
 W({ id: 'gbu39', name: 'GBU-39 SDB', kind: 'bomb', caliber: 190, reload: 0.8, bombGuided: true, spread: 0, targets: ['ground', 'naval'], range: 12000, sound: 'bomb', missile: { seeker: 'gps', speed: 0, boostTime: 0, maxG: 4, range: 12000, minRange: 300, pen: 400, explosive: 17, prox: 0, lockCone: 60, navN: 3 } });

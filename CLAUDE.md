@@ -10,7 +10,7 @@ The stack is TypeScript (strict), Vite, Three.js and Capacitor 7. The game ships
 - **Quality bar** (docs/briefs/02-overnight-expansion.md):
   - No stubs, TODOs, half-wired buttons or `|| true` silent failures.
   - Every system wired end to end.
-  - 60 FPS target, fewer than 120 draw calls, 24–36+ units (up to 40 on Ultra).
+  - 60 FPS target, fewer than 120 draw calls, 32–44 units by default and 60 on Massive (High/Ultra). Brief 3 (docs/briefs/03-battle-density-air-targeting.md) sets the density and air-targeting rules.
 
 ## Commands
 | Task | Command |
@@ -20,7 +20,7 @@ The stack is TypeScript (strict), Vite, Three.js and Capacitor 7. The game ships
 | Unit tests | `npx vitest run` |
 | Production build | `npm run build` (set `BASE_PATH=/apex-theatre/` for Pages) |
 | E2E (Playwright + SwiftShader) | `node tests/e2e/e2e.cjs`, with the dev server running or `BASE=` pointing at a preview |
-| Draw-call audit (32 units, all presets) | `node scripts/drawcall-audit.cjs` with `BASE=` pointing at a preview |
+| Draw-call audit (32/44/60 units by preset) | `node scripts/drawcall-audit.cjs` with `BASE=` pointing at a preview |
 | Leak check (six battles back to back) | `node scripts/leak-check.cjs` with `BASE=` pointing at a preview |
 | Model screenshots | `node scripts/preview-models.cjs` |
 | Ad-hoc screenshots | `STEPS="click:Combined Arms Ops\|click:Deploy\|wait:6000\|shot:x" node scripts/shot.cjs` |
@@ -38,7 +38,7 @@ src/render/    engine (Renderer/GfxCore, BattleScene, CameraRig, TerrainView, Oc
 src/input/     Input (touch with pointerId isolation, keyboard, mouse, gamepad, gyro)
 src/audio/     procedural Web Audio engine (singleton `audio`)
 src/ui/        styles.css, dom helpers, hud/Hud.ts (canvas + DOM controls), screens.ts (menus, hangar, campaign, settings, career, debrief)
-src/game/      App (shell, screen router, battle lifecycle), Game (one battle), progression (ranks, medals, challenges), types
+src/game/      App (shell, screen router, battle lifecycle), Game (one battle), targeting (pure lead/assist/lock maths), scale (battle-size presets), progression, types
 ```
 
 - **Sim/render split.** `src/sim` has no DOM or WebGL. Unit tests run it headless in Node. Rendering reads `prevPos`/`pos` and interpolates.

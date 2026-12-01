@@ -1,4 +1,6 @@
 import { Rng, clamp } from '../core/math';
+import { MAX_SCALE, type QualityName } from './scale';
+import { SCALE_PRESETS, reserveFor as reserveForScale } from '../sim/ai/BattleDirector';
 import type { TimeOfDay } from '../data/maps';
 import { MAP_BY_ID } from '../data/maps';
 import type { Domain } from '../data/weapons';
@@ -93,16 +95,15 @@ export function enemySkill(st: ConquestState): Skill {
   return s >= 95 ? 'ace' : s >= 55 ? 'veteran' : 'recruit';
 }
 
-const MAX_SCALE = { low: 24, medium: 32, high: 36, ultra: 40 } as const;
 
 /** The battle for a sector: we attack an enemy sector, or defend one of ours against a counter-attack. */
-export function sectorSetup(st: ConquestState, sectorId: string, opts: { quality: keyof typeof MAX_SCALE; group: Partial<Record<Domain, string>> }): BattleSetup {
+export function sectorSetup(st: ConquestState, sectorId: string, opts: { quality: QualityName; group: Partial<Record<Domain, string>> }): BattleSetup {
   const sec = SECTOR_BY_ID[sectorId];
   const map = MAP_BY_ID[sec.map];
   const kind: 'attack' | 'defend' = st.owner[sectorId] === 1 ? 'attack' : 'defend';
-  const scale = Math.min(28, MAX_SCALE[opts.quality]);
+  const scale = Math.min(SCALE_PRESETS.intense, MAX_SCALE[opts.quality]);
   const perks = perksFor(st, 0), enemyPerks = perksFor(st, 1);
-  const base = Math.round(scale * 0.6);
+  const base = Math.round(reserveForScale(scale) * 0.8);
   const reserveFor = (p: PerkId[], attacking: boolean) => Math.round((base + (p.includes('port') ? 4 : 0)) * (p.includes('depot') ? 1.25 : 1) * (attacking ? 1.3 : 1));
   const domains = (['ground', 'air', 'naval'] as Domain[]).filter((d) => d !== 'naval' || map.hasSea);
   const group: Partial<Record<Domain, string>> = {};

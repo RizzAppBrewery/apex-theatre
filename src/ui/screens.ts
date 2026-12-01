@@ -1,4 +1,6 @@
 import type { App } from '../game/App';
+import { MAX_SCALE, SCALE_OPTIONS, defaultScale, missionScale, missionReserve } from '../game/scale';
+import { reserveFor } from '../sim/ai/BattleDirector';
 import { defaultCamo } from '../game/App';
 import { VEHICLES, VEHICLE_BY_ID, byBranch, type VehicleDef } from '../data/vehicles';
 import { MAPS, MAP_BY_ID, type TimeOfDay } from '../data/maps';
@@ -24,7 +26,6 @@ const DOMAINS: Domain[] = ['ground', 'air', 'naval'];
 const TODS: { v: TimeOfDay; label: string }[] = [
   { v: 'dawn', label: 'Dawn' }, { v: 'noon', label: 'Noon' }, { v: 'dusk', label: 'Dusk' }, { v: 'storm', label: 'Storm' }, { v: 'night', label: 'Night' },
 ];
-const MAX_SCALE: Record<QualityName, number> = { low: 24, medium: 32, high: 36, ultra: 40 };
 
 export function topbar(app: App, title: string, back: () => void, extra?: HTMLElement) {
   const d = app.save.data;
@@ -88,7 +89,7 @@ export function battleSetup(app: App, mode: BattleMode): HTMLElement {
   const d = app.save.data;
   const q = d.settings.quality;
   const st = {
-    map: 'hormuz', tod: 'noon' as TimeOfDay, weather: 'dynamic' as WeatherKind | 'dynamic', scale: Math.min(28, MAX_SCALE[q]), skill: 'veteran' as Skill,
+    map: 'hormuz', tod: 'noon' as TimeOfDay, weather: 'dynamic' as WeatherKind | 'dynamic', scale: defaultScale(mode, q), skill: 'veteran' as Skill,
     domains: new Set<Domain>(mode === 'skirmish' ? ['ground', 'air'] : DOMAINS),
     group: { ...d.selected } as Record<Domain, string>, start: 'ground' as Domain,
   };
@@ -111,7 +112,7 @@ export function battleSetup(app: App, mode: BattleMode): HTMLElement {
           ...CLIMATE[map.kind].map((k) => ({ v: k as WeatherKind | 'dynamic', label: WEATHER[k].label.replace('TROPICAL ', '').toLowerCase().replace(/^./, (c) => c.toUpperCase()) }))],
         CLIMATE[map.kind].includes(st.weather as WeatherKind) ? st.weather : 'dynamic', (v) => { st.weather = v; })),
         h('div', { class: 'setrow' }, h('span', { class: 'label' }, 'Battle scale'),
-          seg([{ v: 16, label: 'Small 16' }, { v: 28, label: 'Standard 28' }, { v: 40, label: 'Massive 40' }].filter((o) => o.v <= MAX_SCALE[q] || o.v === 16).map((o) => ({ v: Math.min(o.v, MAX_SCALE[q]), label: o.label })), st.scale, (v) => { st.scale = v; })),
+          seg(SCALE_OPTIONS.filter((o) => o.v <= MAX_SCALE[q]), st.scale, (v) => { st.scale = v; })),
         h('div', { class: 'setrow' }, h('span', { class: 'label' }, mode === 'spectate' ? 'AI skill' : 'Enemy skill'), seg([{ v: 'recruit', label: 'Recruit' }, { v: 'veteran', label: 'Veteran' }, { v: 'ace', label: 'Ace' }], st.skill, (v) => { st.skill = v as Skill; })),
       );
     }
@@ -150,7 +151,7 @@ export function battleSetup(app: App, mode: BattleMode): HTMLElement {
     if (mode !== 'spectate') for (const dm of domains) group[dm] = st.group[dm];
     const setup: BattleSetup = {
       mode, map: st.map, tod: mode === 'range' ? 'noon' : st.tod, seed: (Date.now() % 100000) + 1, group, start: domains.includes(st.start) ? st.start : domains[0],
-      scale: st.scale, skill: st.skill, domains, reserve: [Math.round(st.scale * 0.6), Math.round(st.scale * 0.6)], timeLimit: mode === 'range' ? 0 : 1200,
+      scale: st.scale, skill: st.skill, domains, reserve: [reserveFor(st.scale), reserveFor(st.scale)], timeLimit: mode === 'range' ? 0 : 1200,
       weather: CLIMATE[MAP_BY_ID[st.map].kind].includes(st.weather as WeatherKind) ? st.weather : 'dynamic',
     };
     app.startBattle(setup);
@@ -187,7 +188,8 @@ function briefing(app: App, m: MissionDef): HTMLElement {
   const map = MAP_BY_ID[m.map];
   const deploy = () => app.startBattle({
     mode: 'campaign', map: m.map, tod: m.tod, seed: 100 + MISSIONS.indexOf(m) * 17, group: m.group, start: m.start,
-    scale: Math.min(m.scale, MAX_SCALE[app.save.data.settings.quality]), skill: 'veteran', domains: m.domains, reserve: m.reserve,
+    scale: missionScale(m.scale, app.save.data.settings.quality), skill: 'veteran', domains: m.domains,
+    reserve: missionReserve(m.reserve, missionScale(m.scale, app.save.data.settings.quality)),
     timeLimit: m.timeLimit, mix: m.mix, enemyPool: m.enemyPool, mission: m,
   });
   return h('div', { class: 'screen solid' },

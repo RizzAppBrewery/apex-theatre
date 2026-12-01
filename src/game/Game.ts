@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { pickAssist, interceptPoint, lockOrder, nextInCycle, inSolution, AIR_LOCK_RANGE, LOCK_ACQUIRE_S } from './targeting';
 import type { EngineKind } from '../audio/engines';
 import { FixedLoop } from '../core/Loop';
 import { clamp, wrapAngle } from '../core/math';
@@ -6,7 +7,8 @@ import { MAP_BY_ID } from '../data/maps';
 import { VEHICLE_BY_ID, type VehicleDef } from '../data/vehicles';
 import { SHELLS, type Domain, type WeaponDef } from '../data/weapons';
 import { World, Missile } from '../sim/world/World';
-import type { Unit, WeaponState, Trackable, Team } from '../sim/world/Unit';
+import { Unit } from '../sim/world/Unit';
+import type { WeaponState, Trackable, Team } from '../sim/world/Unit';
 import { AIController } from '../sim/ai/AI';
 import { BattleDirector } from '../sim/ai/BattleDirector';
 import { MissionTracker } from '../sim/missions/missions';
@@ -26,6 +28,8 @@ import { CALL_IN_BY_ID, type CallInId } from '../sim/support/Support';
 import type { AppLike, BattleResult, BattleSetup } from './types';
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _d = new THREE.Vector3(), _m = new THREE.Vector3();
+/** Soft gun convergence: the gun only takes the air intercept when it lies within 4° of the sight line. */
+const CONVERGE_COS = Math.cos(4 * Math.PI / 180);
 
 export interface FeedItem { text: string; tone: 'info' | 'good' | 'bad' | 'warn'; t: number }
 
@@ -73,6 +77,12 @@ export class Game {
   private unsub: (() => void)[] = [];
   private rangeTargets: { def: VehicleDef; pos: THREE.Vector3; heading: number; unit: Unit | null; respawn: number; orbit?: number }[] = [];
   private lastRwr = 0;
+  /** seconds left before a fresh lock is confirmed (lock tone, bracket snaps shut) */
+  lockAcquire = 0;
+  /** padlock: the camera keeps easing toward the locked aircraft */
+  padlock = false;
+  /** gun solution on an aircraft: the intercept point and whether the sight is on it */
+  readonly gunSol = { target: null as Unit | null, lead: new THREE.Vector3(), on: false, tof: 0 };
   /** latched voice callouts, so each warning speaks once per occurrence */
   private latch = { pullUp: false, flooding: false, supersonic: new Set<number>(), torps: 0, winchester: false, heavyDmg: -1, blueLow: false, redLow: false, weather: 'clear' as string };
   private ticketStart: [number, number] = [0, 0];
@@ -516,7 +526,16 @@ export class Game {
   toggleLock(target?: Trackable | null) {
     const p = this.player;
     if (!p) return;
-    if (target === undefined && p.lock) { p.lock = null; audio.beep(440, 0.06, 0.15); return; }
+    // smart LOCK: walk the enemy aircraft (crosshair cone first, then nearest), and unlock after the last one
+    if (target === undefined) {
+      const order = this.airLockOrder();
+      const cur = p.lock instanceof Unit && p.lock.domain === 'air' ? p.lock : null;
+      if (order.length && (cur || !p.lock)) {
+        const next = nextInCycle(order, cur);
+        if (next) { this.lockOn(next); return; }
+      }
+      if (p.lock) { p.lock = null; this.lockAcquire = 0; audio.beep(440, 0.06, 0.15); this.hud.refreshLabels(); return; }
+    }
     const ws = this.guidedWeapons();
     if (!ws.length) { this.app.toast('No guided weapon available'); return; }
     let t: Trackable | null = null;
@@ -524,6 +543,8 @@ export class Game {
     if (target) {
       const dom = target instanceof Missile ? 'missile' : (target as Unit).domain;
       wpn = ws.find((w) => dom === 'missile' ? w.def.targets.includes('air') && p.domain === 'naval' : w.def.targets.includes(dom as Domain)) ?? null;
+      // an aircraft can always be tracked for the gun lead and the padlock camera, even with no missile for it
+      if (!wpn && target instanceof Unit && target.domain === 'air') { this.lockOn(target); return; }
       if (!wpn) { this.app.toast('No weapon can engage that target'); return; }
       t = target;
     } else {
@@ -536,16 +557,74 @@ export class Game {
     if (!t || !wpn) { this.app.toast('No target in seeker cone'); audio.beep(220, 0.12, 0.15); return; }
     p.lock = t;
     p.lockTime = this.world.time;
-    this.lockFlash = 0.6;
-    audio.beep(1320, 0.05, 0.2);
-    audio.beep(1760, 0.08, 0.2);
+    this.lockAcquire = LOCK_ACQUIRE_S;
+    audio.beep(980, 0.04, 0.12);
     // point the matching tertiary selector at the weapon that locked
     const ter = p.weaponsInSlot('tertiary');
     const ti = ter.indexOf(wpn);
     if (ti >= 0) p.terSel = ti;
     this.hud.refreshLabels();
-    this.app.toast(`${wpn.def.name} locked · fire ${wpn.mount.slot === 'primary' ? '1' : wpn.mount.slot === 'secondary' ? '2' : '3'}`);
-    if (!(t instanceof Missile)) audio.voice('Locked', 2);
+    this.app.toast(`${wpn.def.name} locking · fire ${wpn.mount.slot === 'primary' ? '1' : wpn.mount.slot === 'secondary' ? '2' : '3'}`);
+  }
+
+  /** Enemy aircraft the player can lock or track (seen, or on the team's radar picture), in LOCK order. */
+  airLockOrder(): Unit[] {
+    const p = this.player;
+    if (!p) return [];
+    const known = this.world.units.filter((u) => u.alive && u.team !== p.team && u.domain === 'air' && !u.scripted && (this.visible.has(u) || this.spotted.has(u)));
+    return lockOrder(p.pos, this.rig.dir(_d).clone(), p.team, known, AIR_LOCK_RANGE);
+  }
+
+  /** Lock (or, with no missile that can reach it, track) an enemy aircraft; the tone sounds when the lock settles. */
+  private lockOn(t: Unit) {
+    const p = this.player!;
+    p.lock = t;
+    p.lockTime = this.world.time;
+    this.lockAcquire = LOCK_ACQUIRE_S;
+    audio.beep(980, 0.04, 0.12);
+    const ws = this.guidedWeapons();
+    const wpn = ws.find((w) => w.def.targets.includes('air'));
+    if (wpn) {
+      const ter = p.weaponsInSlot('tertiary');
+      const ti = ter.indexOf(wpn);
+      if (ti >= 0) p.terSel = ti;
+    }
+    const d = t.pos.distanceTo(p.pos);
+    this.app.toast(`${wpn ? 'Locking' : 'Tracking'} ${t.def.short}${t.callsign ? ` ${t.callsign}` : ''} · ${(d / 1000).toFixed(1)} km`, 1200);
+    this.hud.refreshLabels();
+  }
+
+  /** Confirm a lock once the seeker has settled: chirp, voice, haptic, and the HUD bracket snaps shut. */
+  private stepLock(dt: number) {
+    const p = this.player;
+    if (!p || !p.lock) { this.lockAcquire = 0; return; }
+    if (this.lockAcquire <= 0) return;
+    this.lockAcquire -= dt;
+    if (this.lockAcquire <= 0) {
+      this.lockFlash = 0.6;
+      audio.beep(1320, 0.05, 0.2);
+      audio.beep(1760, 0.08, 0.2);
+      this.app.haptic('light');
+      if (!(p.lock instanceof Missile)) audio.voice('Locked', 2);
+    }
+  }
+
+  togglePadlock() {
+    this.padlock = !this.padlock;
+    this.app.toast(this.padlock ? 'Padlock on · camera follows your locked aircraft' : 'Padlock off', 1200);
+    audio.beep(this.padlock ? 1100 : 600, 0.05, 0.12);
+    this.hud.refreshLabels();
+  }
+
+  /** The selected (else first) loaded missile that can engage aircraft, for the HUD seeker ring. Allocation-free. */
+  airMissile(): WeaponState | null {
+    const p = this.player;
+    if (!p) return null;
+    const ter = p.weaponsInSlot('tertiary');
+    const sel = ter.length ? ter[p.terSel % ter.length] : null;
+    if (sel && sel.def.kind === 'missile' && sel.ammo > 0 && sel.def.targets.includes('air')) return sel;
+    for (const w of p.weapons) if (w.def.kind === 'missile' && w.ammo > 0 && w.def.targets.includes('air')) return w;
+    return null;
   }
 
   /** The guided weapon a lock would be used for (first in priority order). */
@@ -620,14 +699,34 @@ export class Game {
     const s = this.app.save.data.settings;
     // aim (with touch aim assist: friction + gentle magnetism near a visible target)
     let dy = inp.aimYaw, dp = inp.aimPitch;
-    if (s.aimAssist && inp.touchMode && (dy || dp)) {
+    const dragging = !!(dy || dp);
+    const firing = inp.isHeld('fire') || inp.isHeld('fire2') || inp.isHeld('fire3');
+    if (s.aimAssist && inp.touchMode && (dragging || firing || this.gunSol.target)) {
+      // magnetism toward the ballistic lead point: while dragging (with friction), while firing, and while the
+      // sight is held near a tracked aircraft
       const a = this.assistTarget();
-      if (a) {
-        dy *= 0.6; dp *= 0.6;
+      // a drag that is opening the angle on the target is the player looking away: no friction and no pull
+      const ang = a ? Math.acos(clamp(a.dot(this.rig.dir(_d)), -1, 1)) : 0;
+      const leaving = !!a && dragging && this.assistLast === this.assistUnit && ang > this.assistAng + 1e-4;
+      this.assistLast = this.assistUnit;
+      this.assistAng = ang;
+      if (a && !leaving) {
+        if (dragging) { dy *= 0.6; dp *= 0.6; }
+        const k = Math.min(1, dt * (dragging ? 2.5 : 1.8));
         const ty = Math.atan2(a.x, a.z), tp = Math.asin(clamp(a.y, -1, 1));
-        this.rig.yaw = wrapAngle(this.rig.yaw + wrapAngle(ty - this.rig.yaw) * Math.min(1, dt * 2.5));
-        this.rig.pitch += (tp - this.rig.pitch) * Math.min(1, dt * 2.5);
+        this.rig.yaw = wrapAngle(this.rig.yaw + wrapAngle(ty - this.rig.yaw) * k);
+        this.rig.pitch += (tp - this.rig.pitch) * k;
       }
+    }
+    // padlock: ease the view toward the locked aircraft whenever the player is not looking around; inside gun range
+    // it holds the lead point instead, so the sight sits where the burst has to go
+    const pl = p.lock;
+    if (this.padlock && !dragging && pl instanceof Unit && pl.alive && pl.domain === 'air') {
+      _v.subVectors(this.gunSol.target === pl ? this.gunSol.lead : pl.pos, this.scene.camera.position).normalize();
+      const ty = Math.atan2(_v.x, _v.z), tp = Math.asin(clamp(_v.y, -1, 1));
+      const k = Math.min(1, dt * 2.2);
+      this.rig.yaw = wrapAngle(this.rig.yaw + wrapAngle(ty - this.rig.yaw) * k);
+      this.rig.pitch += (tp - this.rig.pitch) * k;
     }
     if (p.domain === 'air' && !p.def.air?.heli && c.directStick && !this.freeLook) {
       // ace: right side looks around; stick flies
@@ -637,6 +736,9 @@ export class Game {
     if (inp.wasPressed('zoom') || inp.wheel) this.toggleZoom();
     if (inp.wasPressed('sensor')) this.cycleSensor();
     if (inp.wasPressed('lock')) this.toggleLock();
+    if (inp.wasPressed('padlock')) this.togglePadlock();
+    this.stepLock(dt);
+    this.updateGunSolution();
     if (inp.wasPressed('shell')) this.cycleShell();
     if (inp.wasPressed('cycle')) this.cycleTertiary();
     if (inp.wasPressed('swap')) this.cycleSwap();
@@ -837,28 +939,76 @@ export class Game {
     const w = p.weaponsInSlot('primary')[0];
     const target = this.rig.aimPoint;
     this.world.muzzle(p, w ?? p.weapons[0], _m, _w);
-    const shell = w && p.currentShell(w);
-    if (shell && w.def.kind !== 'missile') {
+    const shell = w && w.def.kind !== 'missile' ? p.currentShell(w) : null;
+    const sol = this.gunSol;
+    p.controls.aim.subVectors(target, _m).normalize();
+    if (shell && sol.on && sol.target) {
+      // in solution: soft convergence, the gun takes the computed intercept (drop included) as long as it stays
+      // within a few degrees of the sight, so the burst meets the aircraft without the gun aiming itself
+      leadSolution(_m, sol.target.pos, sol.target.vel, shell.speed, shell.drag, true, _w);
+      _w.sub(_m).normalize();
+      if (_w.dot(p.controls.aim) > CONVERGE_COS) p.controls.aim.copy(_w);
+    } else if (shell && this.rig.aimDist < 4990) {
+      // ranged on terrain or a target: elevate for drop. On open sky there is no range to elevate for (a 5 km
+      // "sky" range would stand a flak gun on its end), so the gun follows the sight line.
       leadSolution(_m, target, _v.set(0, 0, 0), shell.speed, shell.drag, true, _w);
       p.controls.aim.subVectors(_w, _m).normalize();
-    } else p.controls.aim.subVectors(target, _m).normalize();
+    }
     if (!Number.isFinite(p.controls.aim.x)) this.rig.dir(p.controls.aim);
   }
 
+
+  /** The primary gun's current round, used to lead moving targets (null for missile-only mounts). */
+  private gunShell() {
+    const p = this.player!;
+    const w = p.weaponsInSlot('primary')[0];
+    const sh = w && w.def.kind !== 'missile' ? p.currentShell(w) : null;
+    return sh ? { speed: sh.speed, drag: sh.drag } : null;
+  }
+
+  /** Aim-assist pull: the direction to the ballistic intercept point of the best target in the assist cone. */
   private assistTarget(): THREE.Vector3 | null {
     const p = this.player!;
     const dir = this.rig.dir(_d);
     const cam = this.scene.camera.position;
-    let best: THREE.Vector3 | null = null, bestA = (this.rig.zoom ? 1.2 : 3.2) * Math.PI / 180;
-    for (const u of this.visible) {
-      if (!u.alive || u.team === p.team) continue;
-      _v.copy(u.pos);
-      if (u.domain === 'ground') _v.y += u.def.dims[1] * 0.6;
-      _v.sub(cam).normalize();
-      const a = Math.acos(clamp(_v.dot(dir), -1, 1));
-      if (a < bestA) { bestA = a; best = (best ?? new THREE.Vector3()).copy(_v); }
+    const t = pickAssist(cam, dir, !!this.rig.zoom, p.team, this.visible, this.gunShell(), this._assist);
+    this.assistUnit = t as Unit | null;
+    return t ? this._assist : null;
+  }
+  private _assist = new THREE.Vector3();
+  /** The assist's current target and the previous frame's one with its angle off the sight (rad). */
+  private assistUnit: Unit | null = null;
+  private assistLast: Unit | null = null;
+  private assistAng = 0;
+
+  /**
+   * Gun solution on an aircraft: the locked one, or the nearest enemy aircraft within 2.5 km of the sight. The lead
+   * point is where it will be when the round arrives; "on" when the sight covers it.
+   */
+  private updateGunSolution() {
+    const g = this.gunSol;
+    g.target = null; g.on = false;
+    const p = this.player;
+    const shell = p && p.alive ? this.gunShell() : null;
+    if (!p || !shell) return;
+    const cam = this.scene.camera.position;
+    const dir = this.rig.dir(_d);
+    let t: Unit | null = p.lock instanceof Unit && p.lock.alive && p.lock.domain === 'air' && p.lock.pos.distanceTo(p.pos) < 4000 ? p.lock : null;
+    if (!t) {
+      let best = Math.cos(12 * Math.PI / 180);
+      for (const u of this.visible) {
+        if (!u.alive || u.team === p.team || u.domain !== 'air') continue;
+        _v.subVectors(u.pos, cam);
+        const d = _v.length();
+        if (d > 2500) continue;
+        const c = _v.dot(dir) / d;
+        if (c > best) { best = c; t = u; }
+      }
     }
-    return best;
+    if (!t) return;
+    g.target = t;
+    g.tof = interceptPoint(cam, t, shell, g.lead);
+    g.on = inSolution(cam, dir, g.lead, t);
   }
 
   cycleCamera() {

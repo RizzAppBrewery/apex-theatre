@@ -1,3 +1,4 @@
+import { reserveFor } from '../src/sim/ai/BattleDirector';
 import { describe, it, expect } from 'vitest';
 import {
   newConquest, loadConquest, attackable, sectorSetup, applyConquest, perksFor, openingPoints, SECTORS, SECTOR_BY_ID, type ConquestState,
@@ -34,9 +35,12 @@ describe('Dynamic Conquest', () => {
     expect(s.conquest!.kind).toBe('attack');
     expect(s.conquest!.perks).toEqual(['command']);
     expect(s.conquest!.enemyPerks).toContain('depot');
-    // enemy holds the depot (+25 %) and the port (+4) but we attack (+30 %)
-    expect(s.reserve[0]).toBe(Math.round(17 * 1.3));
-    expect(s.reserve[1]).toBe(Math.round((17 + 4) * 1.25));
+    // Intense scale (44 active), base reserve 80 % of the 78-vehicle preset; enemy holds the depot (+25 %) and the
+    // port (+4) but we attack (+30 %)
+    expect(s.scale).toBe(44);
+    const base = Math.round(reserveFor(44) * 0.8);
+    expect(s.reserve[0]).toBe(Math.round(base * 1.3));
+    expect(s.reserve[1]).toBe(Math.round((base + 4) * 1.25));
     expect(s.domains).toContain('naval');
     const alp = sectorSetup({ ...st, owner: { ...st.owner, kestrel: 1 } }, 'kestrel', { quality: 'medium', group });
     expect(alp.domains).not.toContain('naval');

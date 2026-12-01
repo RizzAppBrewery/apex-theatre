@@ -329,7 +329,15 @@ export class AIController {
   }
 
   // ---------------------------------------------------------------- jets
+  private recovering = false;
   private jet(u: Unit, s: AIState, dt: number) {
+    this.recovering = false;
+    this.jetOrders(u, s, dt);
+    // low-level flight needs a terrain guard; not on deck and not on the carrier glideslope
+    if (u.cat < 0 && u.trap < 0 && !this.recovering && u.controls.aim.lengthSq() > 0) this.terrainGuard(u);
+  }
+
+  private jetOrders(u: Unit, s: AIState, dt: number) {
     const w = this.world;
     const c = u.controls;
     c.directStick = false;
@@ -353,8 +361,10 @@ export class AIController {
       s.orbit += dt * 0.08;
       const cx = (w.points[0]?.x ?? 0) * 0.5, cz = 0;
       const R = 2600;
-      const alt = 2200 + (u.id % 5) * 300;
-      _a.set(cx + Math.cos(s.orbit) * R, alt, cz + Math.sin(s.orbit) * R).sub(u.pos).normalize();
+      const ox = cx + Math.cos(s.orbit) * R, oz = cz + Math.sin(s.orbit) * R;
+      // low, visible orbits: fighters fly CAP at 1,200–1,800 m, everything else 600–1,240 m above the ground
+      const agl = u.def.cls === 'fighter' ? 1200 + (u.id % 4) * 200 : 600 + (u.id % 5) * 160;
+      _a.set(ox, w.terrain.surfaceAt(ox, oz) + agl, oz).sub(u.pos).normalize();
       c.aim.copy(_a);
       return;
     }
@@ -379,7 +389,7 @@ export class AIController {
       const horiz = Math.hypot(_a.x, _a.z);
       if (u.def.cls === 'bomber') {
         // level bombing run from altitude: guided bombs glide onto the target, then extend and come round
-        _a.y = t.pos.y + 3200 - u.pos.y;
+        _a.y = t.pos.y + 1600 - u.pos.y;
         c.aim.copy(_a.normalize());
         c.throttle = 1;
         if (s.missileTimer <= 0 && horiz < 7500 && this.fireGuided(u, t, 0.95)) s.missileTimer = 1.5;
@@ -393,7 +403,8 @@ export class AIController {
         return;
       }
       if (horiz > 7000) {
-        _a.y = (u.def.cls === 'drone' ? 2400 : 1800) - u.pos.y + t.pos.y;
+        // ingress low, then pop up for the attack run
+        _a.y = (u.def.cls === 'drone' ? 1200 : 900) - u.pos.y + t.pos.y;
         c.aim.copy(_a.normalize());
       } else {
         const gun = u.weapons.find((x) => x.mount.slot === 'primary')!;
@@ -407,7 +418,8 @@ export class AIController {
         if (s.missileTimer <= 0) {
           if (this.fireGuided(u, t, 0.8)) s.missileTimer = 4 + this.rng.range(0, 3);
         }
-        if (alt < 450 || horiz < 900) {
+        // press the run down to ~150 m before breaking off
+        if (alt < 150 || horiz < 600) {
           // pull out and reposition
           s.target = null;
           s.retarget = 6;
@@ -415,6 +427,22 @@ export class AIController {
           s.evade = 4;
         }
       }
+    }
+  }
+
+  /**
+   * Ground-proximity guard for low flying: look 3 and 6 s ahead along the flight path and pull the aim point up
+   * when the terrain there would come within 140 m.
+   */
+  private terrainGuard(u: Unit) {
+    const w = this.world;
+    const c = u.controls;
+    let floor = w.terrain.surfaceAt(u.pos.x, u.pos.z);
+    for (const k of [3, 6]) floor = Math.max(floor, w.terrain.surfaceAt(u.pos.x + u.vel.x * k, u.pos.z + u.vel.z * k));
+    const clearance = u.pos.y - floor;
+    if (clearance < 140) {
+      const pull = clamp((140 - clearance) / 100, 0.15, 0.8);
+      if (c.aim.y < pull) { c.aim.y = pull; c.aim.normalize(); }
     }
   }
 
@@ -430,6 +458,7 @@ export class AIController {
 
   /** Carrier recovery: fly to the marshal point astern, intercept the 3.5° glideslope, trap. */
   private recover(u: Unit, carrier: Unit) {
+    this.recovering = true;
     const c = u.controls;
     const sa = Math.sin(LAND_ANGLE), ca = Math.cos(LAND_ANGLE);
     const l = toCarrierLocal(carrier, u.pos, _a);

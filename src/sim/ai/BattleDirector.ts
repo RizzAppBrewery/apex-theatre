@@ -21,7 +21,23 @@ export interface DirectorConfig {
   timeLimit: number;
 }
 
-export const SCALE_PRESETS = { small: 16, standard: 28, massive: 40 } as const;
+/** Battle scale presets: simultaneous active units across both teams. */
+export const SCALE_PRESETS = { standard: 32, intense: 44, massive: 60 } as const;
+
+/** Reinforcement reserve per side for a battle of this many active units (60–120 at the presets). */
+export const reserveFor = (scale: number) => Math.round(scale * 1.5 + 12);
+
+/** Initial ground and naval spawns are staged forward so the two sides start this far apart (m). */
+export const FRONT_SEPARATION: Partial<Record<Domain, number>> = { ground: 2200, naval: 2600 };
+
+/** Squad size for a reinforcement wave: an armoured platoon, a flight pair, a surface action pair. */
+export function squadSize(dom: Domain, def: VehicleDef): number {
+  if (dom === 'ground') return 3;
+  if (dom === 'naval') return def.cls === 'carrier' || def.cls === 'submarine' ? 1 : 2;
+  return def.cls === 'bomber' ? 1 : 2;
+}
+
+type Anchor = { x: number; z: number; heading: number; spread: number };
 
 const SECTOR = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'];
 
@@ -32,7 +48,10 @@ const SECTOR = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'];
 export class BattleDirector {
   readonly rng: Rng;
   tickets: [number, number];
-  spawnTimer = 3;
+  /** seconds until each team's next reinforcement wave check */
+  waveTimer: [number, number] = [4, 4];
+  /** how long each team/domain has sat under strength without enough deficit for a full squad */
+  private shortFor = new Map<string, number>();
   bleedTimer = 0;
   ended: -1 | 0 | 1 | 2 = -1; // 2 = draw/timeout
   spawned: [number, number] = [0, 0];
@@ -82,9 +101,59 @@ export class BattleDirector {
     return weighted;
   }
 
-  spawnUnit(team: Team, dom: Domain, def?: VehicleDef, initial = false): Unit | null {
+  /**
+   * Where a team's ground or naval force stages: the map's spawn zone pulled forward along the line between the two
+   * sides so they start FRONT_SEPARATION apart, near the contested sectors. Air keeps the map's far spawn (big skies).
+   */
+  staging(team: Team, dom: Domain): Anchor | null {
     const w = this.world;
     const zone = w.map.spawns[team][dom];
+    const other = w.map.spawns[team === 0 ? 1 : 0][dom];
+    const sep = FRONT_SEPARATION[dom];
+    if (!zone || !other || !sep) return zone ?? null;
+    const dx = zone.x - other.x, dz = zone.z - other.z, d = Math.hypot(dx, dz);
+    if (d <= sep) return zone;
+    const mx = (zone.x + other.x) / 2, mz = (zone.z + other.z) / 2;
+    const k = sep / 2 / d;
+    const fwd = { x: mx + dx * k, z: mz + dz * k, heading: zone.heading, spread: zone.spread };
+    // the forward spot must suit the domain (dry land for armour, deep water for ships); otherwise slide back
+    for (let f = 1; f >= 0; f -= 0.125) {
+      const x = zone.x + (fwd.x - zone.x) * f, z = zone.z + (fwd.z - zone.z) * f;
+      const h = w.terrain.heightAt(x, z);
+      if (dom === 'ground' ? h > 1 : h < -12) return { x, z, heading: zone.heading, spread: zone.spread };
+    }
+    return zone;
+  }
+
+  /**
+   * Reinforcement entry point for a wave: a friendly-held capture point out of the enemy's reach (staged behind it,
+   * toward home), else the forward staging area if it is not under the guns, else the map's rear spawn.
+   */
+  private reinforceAnchor(team: Team, dom: Domain): Anchor | null {
+    const w = this.world;
+    const rear = w.map.spawns[team][dom === 'air' ? 'ground' : dom] ?? w.map.spawns[team][dom];
+    if (!rear) return null;
+    const safe = (x: number, z: number, r: number) => !w.units.some((e) => e.alive && e.team !== team && e.domain !== 'air' && (e.pos.x - x) ** 2 + (e.pos.z - z) ** 2 < r * r);
+    if (dom === 'ground' || dom === 'air') {
+      const held = w.points.filter((p) => p.domain === 'ground' && p.owner === team);
+      // the held point nearest the enemy's side is the most useful, as long as no enemy is close to it
+      const enemyHome = w.map.spawns[team === 0 ? 1 : 0].ground ?? rear;
+      held.sort((a, b) => Math.hypot(a.x - enemyHome.x, a.z - enemyHome.z) - Math.hypot(b.x - enemyHome.x, b.z - enemyHome.z));
+      for (const p of held) {
+        const bx = rear.x - p.x, bz = rear.z - p.z, bl = Math.hypot(bx, bz) || 1;
+        const x = p.x + (bx / bl) * (p.r + 140), z = p.z + (bz / bl) * (p.r + 140);
+        if (w.terrain.heightAt(x, z) > 1 && safe(x, z, 1200)) return { x, z, heading: Math.atan2(-bx, -bz), spread: 60 };
+      }
+    }
+    if (dom === 'air') return null;
+    const fwd = this.staging(team, dom);
+    if (fwd && safe(fwd.x, fwd.z, 1400)) return fwd;
+    return rear;
+  }
+
+  spawnUnit(team: Team, dom: Domain, def?: VehicleDef, initial = false, at?: Anchor | null): Unit | null {
+    const w = this.world;
+    const zone = at ?? (dom === 'air' ? w.map.spawns[team][dom] : this.staging(team, dom));
     if (!zone) return null;
     def ??= this.rng.pick(this.pool(team, dom));
     const pos = new Vector3();
@@ -100,10 +169,14 @@ export class BattleDirector {
     }
     if (dom === 'air') {
       if (def.air?.heli) {
-        const g = w.map.spawns[team].ground ?? zone;
+        const g = at ?? this.staging(team, 'ground') ?? zone;
         pos.set(g.x + this.rng.range(-150, 150), 0, g.z + this.rng.range(-150, 150));
         pos.y = w.terrain.surfaceAt(pos.x, pos.z) + 60;
-      } else pos.y = 1800 + this.rng.range(0, 1400);
+      } else {
+        // low enough to see and fight: CAP fighters 1,200–1,800 m, strike jets and drones 600–1,400 m above the ground
+        const band = def.cls === 'fighter' ? [1200, 1800] : def.cls === 'bomber' ? [1400, 1800] : [600, 1400];
+        pos.y = w.terrain.surfaceAt(pos.x, pos.z) + this.rng.range(band[0], band[1]);
+      }
     }
     const u = w.spawn(def, team, pos, zone.heading + this.rng.range(-0.15, 0.15));
     // carrier jets launch off the deck when their carrier is at sea
@@ -139,20 +212,9 @@ export class BattleDirector {
   step(dt: number) {
     if (this.ended >= 0) return;
     const w = this.world;
-    this.spawnTimer -= dt;
-    if (this.spawnTimer <= 0) {
-      this.spawnTimer = 1.6;
-      for (const team of [0, 1] as Team[]) {
-        const counts = this.targetCounts(team);
-        for (const d of Object.keys(counts) as Domain[]) {
-          const deficit = counts[d] - this.activeCount(team, d);
-          if (deficit > 0 && this.tickets[team] > this.activeAll(team)) {
-            const u = this.spawnUnit(team, d);
-            if (u && this.rng.chance(0.4)) this.callout(u);
-            break;
-          }
-        }
-      }
+    for (const team of [0, 1] as Team[]) {
+      this.waveTimer[team] -= dt;
+      if (this.waveTimer[team] <= 0) { this.waveTimer[team] = 4; this.reinforce(team, 4); }
     }
     // capture bleed: majority holder drains enemy tickets
     this.bleedTimer -= dt;
@@ -170,6 +232,55 @@ export class BattleDirector {
     else if (this.cfg.timeLimit > 0 && w.time > this.cfg.timeLimit) this.ended = this.tickets[0] > this.tickets[1] ? 0 : this.tickets[1] > this.tickets[0] ? 1 : 2;
   }
 
+  /**
+   * Reinforcement waves: a domain that is short gets a whole squad at once (three tanks, a pair of jets or
+   * helicopters, two ships) rather than one vehicle every few seconds. A shortfall smaller than a squad is filled
+   * once it has lasted 12 s, so the line never stays thin.
+   */
+  reinforce(team: Team, dt: number) {
+    const counts = this.targetCounts(team);
+    for (const d of Object.keys(counts) as Domain[]) {
+      const deficit = counts[d] - this.activeCount(team, d);
+      const key = `${team}:${d}`;
+      if (deficit <= 0) { this.shortFor.delete(key); continue; }
+      const reserve = this.tickets[team] - this.activeAll(team);
+      if (reserve <= 0) continue;
+      const def = this.rng.pick(this.pool(team, d));
+      const size = squadSize(d, def);
+      const waited = (this.shortFor.get(key) ?? 0) + dt;
+      if (deficit < size && waited < 12) { this.shortFor.set(key, waited); continue; }
+      this.shortFor.delete(key);
+      this.spawnWave(team, d, def, Math.min(size, deficit, reserve));
+    }
+  }
+
+  /** Spawn n of one vehicle type in formation: armour in a wedge, aircraft in echelon, ships in line abreast. */
+  spawnWave(team: Team, dom: Domain, def: VehicleDef, n: number): Unit[] {
+    const out: Unit[] = [];
+    const base = this.reinforceAnchor(team, dom);
+    const fixedWing = dom === 'air' && !def.air?.heli;
+    for (let i = 0; i < n; i++) {
+      let at: Anchor | null = null;
+      if (base && !fixedWing) {
+        const fx = Math.sin(base.heading), fz = Math.cos(base.heading);
+        const gap = dom === 'naval' ? 320 : dom === 'air' ? 90 : 28;
+        const side = (i % 2 ? 1 : -1) * Math.ceil(i / 2) * gap, back = Math.ceil(i / 2) * gap * 0.6;
+        at = { x: base.x + fz * side - fx * back, z: base.z - fx * side - fz * back, heading: base.heading, spread: dom === 'naval' ? 60 : 12 };
+      }
+      const u = this.spawnUnit(team, dom, def, false, at);
+      if (!u) break;
+      // the jet pair flies in echelon off the leader
+      if (fixedWing && out.length && out[0].cat < 0 && u.cat < 0 && out[0].vel.lengthSq() > 1) {
+        const lead = out[0];
+        u.pos.copy(lead.pos).add(new Vector3(Math.cos(lead.heading) * 140 * i, 25 * i, -Math.sin(lead.heading) * 140 * i).addScaledVector(lead.vel.clone().normalize(), -90 * i));
+        u.prevPos.copy(u.pos);
+      }
+      out.push(u);
+    }
+    if (out.length && this.rng.chance(0.6)) this.callout(out[0], out.length);
+    return out;
+  }
+
   activeAll(team: Team) { let n = 0; for (const u of this.world.units) if (u.alive && u.team === team && !u.scripted) n++; return n; }
 
   private sectorOf(x: number, z: number) {
@@ -179,13 +290,13 @@ export class BattleDirector {
     return best;
   }
 
-  private callout(u: Unit) {
+  private callout(u: Unit, n = 1) {
     const w = this.world;
     const side = u.team === 0 ? 'Allied' : 'Enemy';
-    const what = u.domain === 'ground' ? (u.def.cls === 'spaa' ? 'air-defense battery' : 'armored column')
-      : u.domain === 'air' ? (u.def.air?.heli ? 'attack helicopter flight' : 'fast movers') : 'surface group';
+    const what = u.domain === 'ground' ? (u.def.cls === 'spaa' ? 'air-defense battery' : n >= 3 ? 'armored platoon' : 'armored column')
+      : u.domain === 'air' ? (u.def.air?.heli ? 'attack helicopter flight' : n >= 2 ? 'fighter pair' : 'fast movers') : n >= 2 ? 'surface action group' : 'surface group';
     const verb = u.domain === 'air' ? 'inbound' : 'advancing';
-    w.radio(`${side} ${u.def.short} ${what} ${verb} near ${this.sectorOf(u.pos.x, u.pos.z)}`, u.team, u.team === 0 ? 'info' : 'warn');
+    w.radio(`${side} ${n > 1 ? `${n}× ` : ''}${u.def.short} ${what} ${verb} near ${this.sectorOf(u.pos.x, u.pos.z)}`, u.team, u.team === 0 ? 'info' : 'warn');
   }
 
   private ambientRadio() {
