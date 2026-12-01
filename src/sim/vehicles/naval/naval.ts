@@ -19,6 +19,16 @@ export function stepNaval(u: Unit, dt: number, w: World) {
   const c = u.controls;
   const T = w.terrain;
   const mob = u.mobility();
+  const sub = def.cls === 'submarine';
+  if (sub) {
+    // depth control: collective drives the commanded depth (player DIVE/SURFACE), AI writes depthCmd directly
+    const seabed = -T.heightAt(u.pos.x, u.pos.z);
+    const maxDepth = clamp(seabed - nav.draft - 6, 0, 240);
+    if (u.alive) {
+      u.depthCmd = clamp(u.depthCmd + c.collective * 8 * dt, 0, maxDepth);
+      u.depth = approach(u.depth, Math.min(u.depthCmd, maxDepth), (1.2 + Math.abs(u.speed) * 0.25) * dt);
+    } else u.depth = Math.min(seabed, u.depth + dt * 3);
+  }
   if (u.alive) {
     const tgt = c.throttle >= 0 ? c.throttle * def.maxSpeed * mob : c.throttle * def.reverseSpeed * mob;
     u.speed = approach(u.speed, tgt, def.accel * dt * (Math.abs(tgt) < Math.abs(u.speed) ? 1.5 : 1));
@@ -36,13 +46,16 @@ export function stepNaval(u: Unit, dt: number, w: World) {
   const bowDepth = T.heightAt(nx + fx * half * Math.sign(u.speed || 1), nz + fz * half * Math.sign(u.speed || 1));
   const hereDepth = T.heightAt(nx, nz);
   const lim = w.map.half + 800;
-  if (bowDepth > -nav.draft * 0.6 || hereDepth > -nav.draft * 0.5 || Math.abs(nx) > lim || Math.abs(nz) > lim) {
+  const keel = nav.draft + (sub ? u.depth : 0);
+  if (bowDepth > -keel * 0.6 - (sub ? 2 : 0) || hereDepth > -keel * 0.5 || Math.abs(nx) > lim || Math.abs(nz) > lim) {
     u.speed *= 0.2;
     if (Math.abs(u.speed) < 0.3) u.speed = 0;
   } else { u.pos.x = nx; u.pos.z = nz; }
   // ship-ship separation
   for (const o of w.grid.query(u.pos.x, u.pos.z, 200)) {
     if (o === u || o.domain !== 'naval') continue;
+    // a submerged boat passes beneath surface hulls
+    if ((sub && u.depth > o.def.naval!.draft + 3) || (o.def.cls === 'submarine' && o.depth > def.naval!.draft + 3)) continue;
     const dx = u.pos.x - o.pos.x, dz = u.pos.z - o.pos.z;
     const d = Math.hypot(dx, dz), min = (def.dims[2] + o.def.dims[2]) * 0.3;
     if (d > 0.01 && d < min) { u.pos.x += (dx / d) * (min - d) * 0.3; u.pos.z += (dz / d) * (min - d) * 0.3; }
@@ -50,6 +63,17 @@ export function stepNaval(u: Unit, dt: number, w: World) {
   // 4-point buoyancy
   const t = w.time;
   const L = def.dims[2] * 0.42, W = def.dims[0] * 0.42;
+  if (sub && u.depth > 2) {
+    // below the waves: no buoyancy motion, trim follows the dive
+    const trim = -clamp((u.depthCmd - u.depth) * 0.012, -0.14, 0.14);
+    u.pos.y = smooth(u.pos.y, -u.depth, 2, dt);
+    const curPitch = (u as any)._pitch ?? 0, curRoll = (u as any)._roll ?? 0;
+    const np = smooth(curPitch, u.alive ? trim : -0.25, 0.8, dt), nr = smooth(curRoll, u.alive ? -c.steer * u.speed / def.maxSpeed * 0.1 : 0.4, 0.8, dt);
+    (u as any)._pitch = np; (u as any)._roll = nr;
+    u.quat.setFromEuler(_e.set(-np, u.heading, nr, 'YXZ'));
+    u.vel.set(fx * u.speed, 0, fz * u.speed);
+    return;
+  }
   const lx = Math.cos(u.heading), lz = -Math.sin(u.heading);
   const hb = w.waves.heightAt(u.pos.x + fx * L, u.pos.z + fz * L, t);
   const hs = w.waves.heightAt(u.pos.x - fx * L, u.pos.z - fz * L, t);

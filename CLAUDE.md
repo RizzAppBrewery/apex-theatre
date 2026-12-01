@@ -30,7 +30,7 @@ Playwright is preinstalled globally. Use `require('playwright')` from `.cjs` fil
 ## Architecture
 ```
 src/core/      math, EventBus, ObjectPool, FixedLoop (60 Hz sim + interpolated render), SaveSystem
-src/data/      weapons (shells, missiles), vehicles (19 defs), maps (4 theaters)
+src/data/      weapons (shells, missiles), vehicles (29 defs), maps (4 theaters)
 src/sim/       world (World, Unit, Terrain, SpatialGrid), ballistics, damage, vehicles/{ground,air,naval}, ai (AI, BattleDirector), missions
 src/render/    engine (Renderer/GfxCore, BattleScene, CameraRig, TerrainView, Ocean, UnitViews, Atmosphere, Showroom), models (procedural Kit), shaders (thermal/FLIR), vfx, xray (X-ray hit cam)
 src/input/     Input (touch with pointerId isolation, keyboard, mouse, gamepad, gyro)

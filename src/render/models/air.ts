@@ -38,8 +38,90 @@ function missileRail(k: Kit, x: number, y: number, z: number, len: number, r: nu
   k.add(box(0.06, 0.12, len * 0.6), 'dark', 0, [x, y + r + 0.06, z]);
 }
 
+/** MQ-9 Reaper: slender fuselage, high-aspect wing, Y-tail, satcom hump, EO/IR ball, pusher propeller. */
+function buildReaper(def: VehicleDef, camo: CamoScheme): AirArticulated {
+  const [S, , L] = def.dims;
+  const k = new Kit(camo), prop = new Kit(camo);
+  const hz = L / 2;
+  k.add(lathe([[hz, 0.05], [hz - 0.4, 0.42], [hz - 1.6, 0.58], [hz - 4, 0.55], [-hz + 2.6, 0.45], [-hz + 0.9, 0.3], [-hz + 0.4, 0.18]], 14, 1, 1.05), 'camo', 0.05);
+  k.add(sphere(0.62, 14, 10), 'camo', 0.02, [0, 0.28, hz - 1.4], undefined, [1, 0.85, 1.9]); // satcom antenna bulge
+  // straight, slender wing with slight dihedral and winglet fences
+  wing(k, [[0, 0.55], [S * 0.18, 0.5], [S / 2, 0.25], [S / 2, -0.35], [S * 0.18, -0.55], [0, -0.6]], 0.22, 'camo', 0.1, -0.2, 0.035);
+  for (const s of [1, -1]) {
+    k.add(box(0.05, 0.25, 0.7), 'camo2', 0, [s * S / 2, 0.38, -0.25]);
+    // two weapon stations per side: Hellfire twin rails inboard, JDAM outboard
+    k.add(box(0.1, 0.3, 0.9), 'camo2', 0, [s * 2.1, -0.15, -0.15]);
+    missileRail(k, s * 2.1 + 0.12, -0.45, -0.1, 1.6, 0.09);
+    missileRail(k, s * 2.1 - 0.12, -0.45, -0.1, 1.6, 0.09);
+    k.add(box(0.1, 0.3, 0.9), 'camo2', 0, [s * 3.6, -0.12, -0.15]);
+    k.add(cyl(0.18, 0.18, 2.2, 10, 'z'), 0x5d6346, 0, [s * 3.6, -0.5, -0.1]);
+    k.add(cone(0.18, 0.4, 10, 'z'), 0x5d6346, 0, [s * 3.6, -0.5, 1.15]);
+  }
+  // Y-tail: two canted surfaces up, ventral fin down
+  for (const s of [1, -1]) fin(k, [[0, 0], [1.3, 0], [0.9, 2.1], [0.2, 2.0]], 0.08, s * 0.15, 0.1, -hz + 0.6, s * -0.78);
+  fin(k, [[0, 0], [1.2, 0], [0.8, -1.3], [0.2, -1.2]], 0.08, 0, -0.2, -hz + 0.6, 0);
+  // stabilised EO/IR turret (MTS-B) under the nose, landing gear, engine intake/exhaust
+  k.add(sphere(0.32, 12, 10), 0x3a3d40, 0.15, [0, -0.6, hz - 1.0]);
+  k.add(box(0.28, 0.18, 0.06), 'glass', 0, [0, -0.62, hz - 0.72]);
+  k.add(box(0.5, 0.25, 0.9), 'camo2', 0.2, [0, 0.42, -hz * 0.35]); // NACA intake
+  k.add(cyl(0.12, 0.1, 0.4, 8), 'dark', 0.9, [0.35, 0.1, -hz + 1.1], [0, 0, 0.9]); // turboprop exhaust (hot)
+  for (const s of [1, -1]) {
+    k.add(box(0.06, 0.7, 0.06), 'dark', 0, [s * 0.9, -0.55, -0.2], [0, 0, s * 0.35]);
+    k.add(cyl(0.16, 0.16, 0.1, 10, 'x'), 'rubber', 0, [s * 1.05, -0.95, -0.2]);
+  }
+  k.add(box(0.06, 0.7, 0.06), 'dark', 0, [0, -0.7, hz - 2.0]);
+  k.add(cyl(0.13, 0.13, 0.08, 10, 'x'), 'rubber', 0, [0, -1.05, hz - 2.0]);
+  // pusher propeller: hub spinner + 4 blades
+  prop.add(cone(0.22, 0.5, 12, 'z'), 'dark', 0.3, [0, 0, -0.25], [Math.PI, 0, 0]);
+  for (let i = 0; i < 4; i++) prop.add(box(0.16, 1.5, 0.04), 0x2a2c2e, 0.1, [Math.sin(i * Math.PI / 2) * 0.75, Math.cos(i * Math.PI / 2) * 0.75, 0], [0, 0.25, -i * Math.PI / 2]);
+  const parts = k.count + prop.count;
+  return {
+    hull: k.build(), turretPivot: new THREE.Vector3(), gunPivot: new THREE.Vector3(),
+    prop: prop.build(), propPivot: new THREE.Vector3(0, 0, -hz + 0.2),
+    canopy: new THREE.BufferGeometry(), flames: [], flameRadius: 0.2, partCount: parts,
+  } as AirArticulated;
+}
+
+/** B-21 Raider: blended flying wing with a sawtooth trailing edge, buried dorsal intakes and slot exhausts. */
+function buildRaider(def: VehicleDef, camo: CamoScheme): AirArticulated {
+  const [S, , L] = def.dims;
+  const k = new Kit(camo), canopy = new Kit(camo);
+  const hz = L / 2, hs = S / 2;
+  // planform: swept leading edge, double-W trailing edge
+  const plan: [number, number][] = [[0, hz], [hs, -hz * 0.55], [hs * 0.92, -hz * 0.75], [hs * 0.62, -hz * 0.34], [hs * 0.36, -hz * 0.78], [hs * 0.14, -hz * 0.5], [0, -hz * 0.7]];
+  k.add(profileY(mirror(plan), 0.55, 0.12), 'camo', 0.05, [0, -0.3, 0]);
+  // blended centre body and cockpit hump
+  k.add(lathe([[hz, 0.05], [hz - 1.5, 1.2], [hz - 4.5, 2.2], [-hz * 0.2, 2.4], [-hz * 0.55, 1.4], [-hz * 0.7, 0.3]], 16, 2.6, 0.55), 'camo', 0.05, [0, 0.05, 0]);
+  canopy.add(box(2.2, 0.35, 1.3), 'glass', 0, [0, 1.05, hz - 3.4], [-0.5, 0, 0]);
+  for (const s of [1, -1]) canopy.add(box(0.8, 0.3, 0.9), 'glass', 0, [s * 1.25, 0.95, hz - 3.6], [-0.45, s * 0.5, 0]);
+  // buried engine intakes on the upper surface with serrated lips, slot exhausts aft (hot)
+  for (const s of [1, -1]) {
+    k.add(profileY([[0, 1.0], [s * 1.6, 0.3], [s * 1.6, -2.2], [0, -2.6]], 0.55, 0.06), 'camo2', 0.15, [s * 2.2, 0.25, hz * 0.05]);
+    k.add(box(1.4, 0.32, 0.06), 0x0b0c0d, 0, [s * 2.9, 0.62, hz * 0.05 + 0.8], [-0.4, 0, 0]);
+    k.add(box(2.4, 0.18, 1.6), 'dark', 0.95, [s * 2.6, 0.08, -hz * 0.55], [0.1, 0, 0]);
+    k.add(box(2.2, 0.05, 0.9), 0x2a1408, 1, [s * 2.6, 0.18, -hz * 0.62]);
+    // control surface lines (elevons) along the trailing edge
+    k.add(box(hs * 0.3, 0.06, 0.9), 'camo2', 0, [s * hs * 0.72, -0.05, -hz * 0.56], [0, s * -0.55, 0]);
+    k.add(box(hs * 0.18, 0.06, 0.8), 'camo2', 0, [s * hs * 0.26, -0.05, -hz * 0.62], [0, s * 0.55, 0]);
+    // landing gear doors and weapon bay doors on the belly
+    k.add(box(1.0, 0.05, 2.6), 'camo2', 0, [s * 3.4, -0.6, 0.5]);
+    k.add(box(1.4, 0.05, 4.8), 'camo2', 0, [s * 0.8, -0.62, -0.6]);
+  }
+  k.add(box(0.8, 0.05, 1.6), 'camo2', 0, [0, -0.6, hz - 4.2]); // nose gear door
+  k.add(box(0.6, 0.08, 0.6), 0x34383c, 0.1, [0, 1.25, hz * 0.05]); // satcom aperture
+  k.add(box(0.7, 0.1, 0.25), 0x34383c, 0.1, [0, -0.62, hz - 2.2]); // low-probability-of-intercept radar window
+  const parts = k.count + canopy.count;
+  return {
+    hull: k.build(), turretPivot: new THREE.Vector3(), gunPivot: new THREE.Vector3(),
+    canopy: canopy.build(), flames: [new THREE.Vector3(2.6, 0.1, -hz * 0.66), new THREE.Vector3(-2.6, 0.1, -hz * 0.66)], flameRadius: 0.5,
+    partCount: parts,
+  } as AirArticulated;
+}
+
 export function buildAir(def: VehicleDef, camo: CamoScheme): AirArticulated {
   if (def.air?.heli) return buildHeli(def, camo);
+  if (def.id === 'mq9') return buildReaper(def, camo);
+  if (def.id === 'b21') return buildRaider(def, camo);
   const [S, , L] = def.dims;
   const k = new Kit(camo), stab = new Kit(camo), canopy = new Kit(camo);
   const id = def.id;
@@ -75,7 +157,7 @@ export function buildAir(def: VehicleDef, camo: CamoScheme): AirArticulated {
     // fast jets
     const stealth = id === 'f35a' || id === 'f22a' || id === 'su57';
     const seg = stealth ? 8 : 14;
-    const fr = id === 'su57' ? 0.95 : id === 'f22a' ? 1.05 : id === 'f35a' ? 1.1 : 0.9;
+    const fr = id === 'su57' ? 0.95 : id === 'f22a' ? 1.05 : id === 'f35a' ? 1.1 : id === 'fa18e' ? 0.95 : 0.9;
     k.add(lathe([[hz, 0.02], [hz - 1.2, fr * 0.35], [hz - 3.2, fr * 0.7], [hz - 5.5, fr], [-hz + 3, fr * 0.95], [-hz + 0.9, fr * 0.7], [-hz, fr * 0.55]], seg, 1.35, 0.75), 'camo', 0.05);
     // chines / LERX blended forward
     k.add(profileY(mirror([[0.1, hz - 2.5], [fr * 1.6, hz - 7], [fr * 1.8, -hz * 0.1], [0.1, -hz * 0.1]]), 0.22, 0.05), 'camo2', 0.05, [0, -0.15, 0]);
@@ -92,6 +174,7 @@ export function buildAir(def: VehicleDef, camo: CamoScheme): AirArticulated {
     }
     // wings
     if (id === 'typhoon') wing(k, [[0, 2.5], [S / 2, -3.4], [S / 2, -4.4], [0, -5.2]], 0.3, 'camo', -0.1, 0);
+    else if (id === 'fa18e') wing(k, [[0, 2.4], [S / 2 * 0.62, -0.4], [S / 2, -0.9], [S / 2, -2.1], [0, -3.4]], 0.32, 'camo', -0.08, 0);
     else if (id === 'f35a') wing(k, [[0, 2.2], [S / 2, -2.0], [S / 2, -3.2], [0, -3.6]], 0.3, 'camo', -0.05, 0);
     else if (id === 'f22a') wing(k, [[0, 3.0], [S / 2, -2.4], [S / 2, -3.6], [0, -4.6]], 0.32, 'camo', -0.05, 0);
     else wing(k, [[0, 3.4], [S / 2, -2.2], [S / 2, -3.5], [0, -4.4]], 0.32, 'camo', -0.05, 0);
@@ -100,7 +183,7 @@ export function buildAir(def: VehicleDef, camo: CamoScheme): AirArticulated {
       fin(k, [[0, 0], [3.4, 0], [1.4, 3.6], [0.4, 3.6]], 0.14, 0, fr * 0.6, -hz + 0.6, 0);
       for (const s of [1, -1]) k.add(profileY([[0, 0.9], [s * 1.6, -0.4], [s * 1.6, -0.8], [0, -0.6]], 0.08, 0.02), 'camo', 0, [0, 0.1, hz - 3.6]); // canards
     } else {
-      const cant = id === 'f22a' ? 0.48 : id === 'f35a' ? 0.42 : 0.28;
+      const cant = id === 'f22a' ? 0.48 : id === 'f35a' ? 0.42 : id === 'fa18e' ? 0.36 : 0.28;
       const tx = id === 'su57' ? fr * 1.5 : fr * 1.0;
       for (const s of [1, -1]) fin(k, [[0, 0], [2.6, 0], [1.2, 2.6], [0.2, 2.6]], 0.12, s * tx, fr * 0.4, -hz + (id === 'su57' ? 2.2 : 0.9), s * cant, 'camo');
       // all-moving horizontal stabilators (articulated)
@@ -130,6 +213,15 @@ export function buildAir(def: VehicleDef, camo: CamoScheme): AirArticulated {
     canopy.add(sphere(0.62, 14, 8), 'glass', 0, [0, fr * 0.65, hz - 3.6], undefined, [1, 0.8, 2.6]);
     k.add(box(0.06, 0.1, 0.8), 'dark', 0, [0, fr * 0.58, hz - 5.9]);
     if (id === 'f35a') k.add(box(0.45, 0.25, 0.7), 0x3a2e1a, 0.1, [0, -fr * 0.75, hz - 3.2]); // EOTS window
+    if (id === 'fa18e') {
+      // big LEX strakes, retractable refuelling probe, tailhook, wing-fold lines, centreline tank, catapult launch bar
+      for (const s of [1, -1]) k.add(profileY([[0, 1.2], [s * 1.0, -1.2], [s * 1.2, -4.5], [0, -4.8]], 0.12, 0.03), 'camo', 0.02, [s * fr * 0.9, 0.05, hz - 3.6]);
+      k.add(cyl(0.05, 0.05, 1.4, 6, 'z'), 'metal', 0, [0.55, fr * 0.55, hz - 2.4], [0.1, 0, 0]);
+      k.add(box(0.08, 0.08, 2.0), 'dark', 0, [0, -fr * 0.7, -hz + 1.6], [0.25, 0, 0]);
+      for (const s of [1, -1]) k.add(box(0.04, 0.34, 2.2), 'camo2', 0, [s * S / 2 * 0.62, -0.04, -1.2]);
+      k.add(cyl(0.38, 0.38, 3.6, 12, 'z'), 'camo2', 0, [0, -fr * 1.1, 0.2]);
+      k.add(box(0.08, 0.06, 0.9), 'dark', 0, [0, -fr * 1.2, hz - 4.6], [0.4, 0, 0]);
+    }
     if (id === 'su57' || id === 'typhoon') k.add(sphere(0.18, 8, 6), 0x3a3220, 0.1, [0.4, fr * 0.6, hz - 2.4]);
     k.add(cyl(0.03, 0.03, 1.2, 6, 'z'), 'metal', 0, [0, 0, hz + 0.5]);
     k.add(box(0.9, 0.05, 2.8), 'camo2', 0, [0, -fr * 0.76, -hz * 0.05]); // weapon bay doors
@@ -148,7 +240,63 @@ export function buildAir(def: VehicleDef, camo: CamoScheme): AirArticulated {
   } as AirArticulated;
 }
 
+/** Ka-52: side-by-side armoured cockpit, coaxial contra-rotating rotors, twin fins, side-mounted 2A42. */
+function buildKa52(def: VehicleDef, camo: CamoScheme): AirArticulated {
+  const [, H, L] = def.dims;
+  const k = new Kit(camo), lower = new Kit(camo), upper = new Kit(camo), gun = new Kit(camo), canopy = new Kit(camo);
+  const hz = L / 2;
+  // wide fuselage: side-by-side cockpit makes the nose broad and rounded
+  k.add(lathe([[hz * 0.95, 0.15], [hz * 0.85, 0.7], [hz * 0.55, 1.15], [hz * 0.1, 1.2], [-hz * 0.25, 1.05], [-hz * 0.45, 0.55]], 14, 1.05, 1.0), 'camo', 0.05);
+  k.add(sphere(0.45, 12, 8), 'dark', 0.1, [0, 0.35, hz * 0.97], undefined, [1, 0.8, 0.7]); // radome (Arbalet radar)
+  canopy.add(sphere(1.0, 14, 10), 'glass', 0, [0, 0.95, hz * 0.55], undefined, [1.0, 0.65, 1.5]);
+  k.add(box(1.9, 0.08, 0.06), 'camo2', 0, [0, 1.38, hz * 0.42]); // canopy frame bow
+  // tail boom, twin vertical fins on a tailplane, tail bumper
+  k.add(cyl(0.3, 0.55, hz * 0.85, 10, 'z'), 'camo', 0.05, [0, 0.35, -hz * 0.62]);
+  k.add(box(3.0, 0.1, 0.9), 'camo', 0, [0, 0.4, -hz + 0.8]);
+  for (const s of [1, -1]) fin(k, [[0, 0], [1.2, 0], [0.8, 1.9], [0.1, 1.7]], 0.12, s * 1.5, 0.1, -hz + 0.5, s * -0.1);
+  k.add(box(0.1, 0.4, 0.1), 'dark', 0, [0, -0.15, -hz + 0.6]);
+  // engines with IR suppressor exhausts (hot), stub wings with three pylons a side
+  for (const s of [1, -1]) {
+    k.add(cyl(0.45, 0.42, 2.4, 12, 'z'), 'camo2', 0.4, [s * 0.9, 1.15, -0.4]);
+    k.add(box(0.5, 0.45, 0.9), 'dark', 1, [s * 1.1, 1.1, -1.9], [0, s * 0.45, 0]);
+    k.add(box(2.3, 0.14, 1.0), 'camo', 0, [s * 1.6, 0.2, 0.0]);
+    k.add(box(0.15, 0.4, 0.5), 'dark', 0, [s * 2.6, 0.0, 0.0]); // wingtip EW pod
+    for (const off of [1.1, 2.0]) {
+      k.add(box(0.12, 0.4, 0.45), 'dark', 0, [s * off, -0.05, 0.05]);
+      k.add(cyl(0.22, 0.22, 2.0, 10, 'z'), 0x55584a, 0, [s * off, -0.45, 0.15]); // Vikhr 6-round launcher
+      k.add(cyl(0.2, 0.2, 0.05, 10, 'z'), 'dark', 0, [s * off, -0.45, 1.16]);
+    }
+    k.add(cyl(0.06, 0.06, 1.3, 8, 'z'), 0xd7d9d4, 0, [s * 2.7, -0.35, 0.2]); // Igla
+    k.add(box(0.1, 0.8, 0.1), 'dark', 0, [s * 1.0, -0.75, hz * 0.3]);
+    k.add(cyl(0.26, 0.26, 0.2, 10, 'x'), 'rubber', 0, [s * 1.0, -1.2, hz * 0.3]);
+  }
+  k.add(cyl(0.2, 0.2, 0.15, 8, 'x'), 'rubber', 0, [0, -0.3, -hz * 0.45]);
+  // GOES-451 sensor ball under the nose
+  k.add(sphere(0.32, 10, 8), 'dark', 0.15, [0, -0.45, hz * 0.6]);
+  // rotor mast with two hubs
+  k.add(cyl(0.2, 0.24, 1.6, 8), 'dark', 0.2, [0, 1.7 + 0.6, 0]);
+  for (const kit of [lower, upper]) {
+    kit.add(cyl(0.3, 0.3, 0.25, 10), 'dark', 0.1);
+    for (let i = 0; i < 3; i++) {
+      const a = (i * Math.PI * 2) / 3;
+      kit.add(box(0.5, 0.06, 6.9), 0x2a2d28, 0, [Math.sin(a) * 3.55, 0, Math.cos(a) * 3.55], [0, a, 0.05]);
+    }
+  }
+  // starboard-side semi-fixed 2A42 30 mm
+  gun.add(box(0.45, 0.4, 1.4), 'camo2', 0.2, [0, 0, 0.2]);
+  gun.add(cyl(0.05, 0.05, 2.2, 8, 'z'), 'dark', 0.7, [0, 0, 1.9]);
+  gun.add(cyl(0.08, 0.08, 0.3, 8, 'z'), 'dark', 0.8, [0, 0, 3.0]);
+  const parts = k.count + lower.count + upper.count + gun.count + canopy.count;
+  return {
+    hull: k.build(), gun: gun.build(), turretPivot: new THREE.Vector3(-0.95, -0.35, hz * 0.2), gunPivot: new THREE.Vector3(),
+    rotor: lower.build(), rotorPivot: new THREE.Vector3(0, H * 0.5 + 0.2, 0),
+    rotor2: upper.build(), rotor2Pivot: new THREE.Vector3(0, H * 0.5 + 1.25, 0),
+    canopy: canopy.build(), partCount: parts, flames: [], barrelLength: 3.1,
+  };
+}
+
 function buildHeli(def: VehicleDef, camo: CamoScheme): AirArticulated {
+  if (def.air?.coaxial) return buildKa52(def, camo);
   const [, H, L] = def.dims;
   const k = new Kit(camo), rotor = new Kit(camo), tail = new Kit(camo), gun = new Kit(camo), canopy = new Kit(camo);
   const hz = L / 2;

@@ -33,6 +33,8 @@ export function getModel(def: VehicleDef, camoIdx: number): ModelAsset {
   if (a.ciws && a.ciwsPivot) parts.push(a.ciws.clone().applyMatrix4(new THREE.Matrix4().makeTranslation(a.ciwsPivot.x, a.ciwsPivot.y, a.ciwsPivot.z)));
   if (a.rotor && a.rotorPivot) parts.push(a.rotor.clone().applyMatrix4(new THREE.Matrix4().makeTranslation(a.rotorPivot.x, a.rotorPivot.y, a.rotorPivot.z)));
   if (a.tailRotor && a.tailRotorPivot) parts.push(a.tailRotor.clone().applyMatrix4(new THREE.Matrix4().makeTranslation(a.tailRotorPivot.x, a.tailRotorPivot.y, a.tailRotorPivot.z)));
+  if (a.rotor2 && a.rotor2Pivot) parts.push(a.rotor2.clone().applyMatrix4(new THREE.Matrix4().makeTranslation(a.rotor2Pivot.x, a.rotor2Pivot.y, a.rotor2Pivot.z)));
+  if (a.prop && a.propPivot) parts.push(a.prop.clone().applyMatrix4(new THREE.Matrix4().makeTranslation(a.propPivot.x, a.propPivot.y, a.propPivot.z)));
   if (a.stab && a.stabPivot) parts.push(a.stab.clone().applyMatrix4(new THREE.Matrix4().makeTranslation(a.stabPivot.x, a.stabPivot.y, a.stabPivot.z)));
   if (a.canopy && a.canopy.getAttribute('position')) parts.push(a.canopy.clone());
   const merged = mergeGeometries(parts.filter((p) => p.getAttribute('position')), false)!;

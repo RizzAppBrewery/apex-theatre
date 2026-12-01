@@ -284,6 +284,39 @@ export function checkDeath(u: Unit, attacker: Unit | null, report?: { cause: str
   }
 }
 
+/**
+ * Torpedo detonation under (or against) a hull. The shock and gas bubble break the keel rather than
+ * holing the side: flooding scales with charge weight against the square root of displacement, so a
+ * heavyweight torpedo sinks a destroyer outright while a carrier needs two.
+ */
+export function applyTorpedo(u: Unit, pos: Vector3, kg: number, attacker: Unit | null, time: number, label: string): ImpactReport {
+  _q.copy(u.quat).invert();
+  _v.copy(pos).sub(u.pos).applyQuaternion(_q);
+  const p: [number, number, number] = [_v.x, _v.y, _v.z];
+  const damaged: ModuleHit[] = [];
+  const report: ImpactReport = {
+    unit: u, attacker, label, localPoint: p, localDir: [0, 1, 0], face: 'bottom', part: 'hull', angleDeg: 90, effThickness: u.def.armor.bottom.ke,
+    effPen: kg, result: 'blast', eraTriggered: false, spall: [], damaged, killed: false, cause: '', time,
+  };
+  const disp = u.def.naval?.displacement ?? 1000;
+  u.flooding = Math.min(1.2, u.flooding + kg / (Math.sqrt(disp) * 2.2));
+  u.hp -= 18 * Math.pow(kg, 0.9) * (1000 / Math.max(1000, disp)) ** 0.2;
+  u.lastDamagedBy = attacker;
+  u.lastDamageTime = time;
+  // modules within the shock radius along the keel take heavy damage
+  const r = 6 + 2.4 * Math.cbrt(kg);
+  for (let i = 0; i < u.layout.modules.length; i++) {
+    const m = u.layout.modules[i];
+    const d = boxCenterDist(m.box, p);
+    if (d < r) damageModule(u, i, 260 * Math.sqrt(kg) * (1 - d / r), damaged);
+  }
+  if (u.domain === 'naval' && kg > 40) u.fire = Math.max(u.fire, 0.01);
+  checkDeath(u, attacker, report);
+  if (!u.alive && !report.killed) { report.killed = true; report.cause = 'Keel broken by torpedo'; }
+  else if (report.killed && report.cause === 'Sunk by flooding') report.cause = 'Keel broken by torpedo';
+  return report;
+}
+
 /** Splash damage from an explosion at world position. Returns a report if anything was damaged. */
 export function applyBlast(u: Unit, pos: Vector3, kg: number, rng: Rng, attacker: Unit | null, time: number, label: string): ImpactReport | null {
   if (kg <= 0 || !u.alive) return null;

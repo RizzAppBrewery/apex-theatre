@@ -18,6 +18,7 @@ import { Input } from '../input/Input';
 import { audio } from '../audio/AudioEngine';
 import { Hud } from '../ui/hud/Hud';
 import { BootCamp } from './BootCamp';
+import { launchFromCarrier } from '../sim/vehicles/naval/carrier';
 import type { AppLike, BattleResult, BattleSetup } from './types';
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _d = new THREE.Vector3(), _m = new THREE.Vector3();
@@ -94,7 +95,8 @@ export class Game {
     this.mission = setup.mission ? new MissionTracker(setup.mission, this.world, () => this.player) : null;
 
     // strike group
-    for (const dom of ['ground', 'air', 'naval'] as Domain[]) {
+    // naval first so a carrier is on station before its jets go to the catapult
+    for (const dom of ['naval', 'ground', 'air'] as Domain[]) {
       const id = setup.group[dom];
       if (!id || (dom === 'naval' && !map.hasSea)) continue;
       const u = this.spawnGroupUnit(dom, VEHICLE_BY_ID[id]);
@@ -116,6 +118,8 @@ export class Game {
     if (this.director) {
       const u = this.director.spawnUnit(0, dom, def, true);
       if (u) u.camo = this.app.save.data.camo[def.id] ?? u.camo;
+      const carrier = def.air?.carrier ? this.world.carrierFor(0) : null;
+      if (u && carrier && u.cat < 0) launchFromCarrier(u, carrier);
       return u;
     }
     const zone = this.world.map.spawns[0][dom];
@@ -553,6 +557,8 @@ export class Game {
         this.flickY = mv.y;
         c.throttle = TELEGRAPH[this.telegraph];
         c.steer = mv.x;
+        // submarine: DIVE deepens the commanded depth, SURF raises it
+        c.collective = p.def.cls === 'submarine' ? (inp.isHeld('dive') ? 1 : 0) - (inp.isHeld('surface') ? 1 : 0) : 0;
         this.aimWithBallistics(p);
         break;
       }

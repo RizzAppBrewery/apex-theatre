@@ -47,6 +47,7 @@ export interface Trackable {
 }
 
 let NEXT_ID = 1;
+export const PERISCOPE_DEPTH = 14;
 
 export class Unit implements Trackable {
   readonly id = NEXT_ID++;
@@ -111,6 +112,22 @@ export class Unit implements Trackable {
   terSel = 0;
   /** weapons safe unless the player is driving (firing-range wingmen) */
   holdFire = false;
+  // submarine state
+  /** metres below the surface (0 = surfaced) */
+  depth = 0;
+  /** commanded depth */
+  depthCmd = 0;
+  /** seconds of acoustic transient after a launch (detectable while > 0) */
+  transient = 0;
+  // carrier aviation state
+  /** catapult stroke timer (>= 0 while on the catapult) */
+  cat = -1;
+  catDist = 0;
+  /** arrested-landing / rearm timer (>= 0 while trapped on deck) */
+  trap = -1;
+  carrier: Unit | null = null;
+  /** jet on final approach to a carrier: terrain-floor safety is relaxed so it can descend to the deck */
+  landing = false;
 
   constructor(readonly def: VehicleDef, readonly team: Team) {
     this.domain = def.branch;
@@ -127,6 +144,9 @@ export class Unit implements Trackable {
       this.weapons.push({ def: w, mount, ammo: mount.ammo, cooldown: 0, burstLeft: w.burst ?? 1, shellIdx: 0, salvoCount: 0 });
     }
   }
+
+  /** submarine below periscope depth: hidden from radar/eyes and immune to anything but torpedoes */
+  submerged() { return this.def.cls === 'submarine' && this.depth > PERISCOPE_DEPTH; }
 
   irSig() {
     let s = this.def.ir;

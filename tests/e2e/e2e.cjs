@@ -368,6 +368,61 @@ async function overlaps(page) {
     await page.close();
   }
 
+  // ---------------------------------------------------------------- 5b. submarine helm and carrier catapult with the new units
+  {
+    const page = await newPage(915, 412);
+    await page.goto(BASE);
+    await page.waitForSelector('.menu-grid');
+    await page.evaluate(() => { const d = __apex.save.data; d.selected.naval = 'cvn78'; d.selected.air = 'fa18e'; __apex.save.save(); });
+    await startBattle(page, 'Combined Arms Ops');
+    // the Super Hornet starts on the carrier's catapult and is flung airborne
+    const cat0 = await page.evaluate(() => { const g = __apex.game; const a = g.group.air; return { id: a.def.id, cat: a.cat, carrier: a.carrier && a.carrier.def.id }; });
+    ok('carrier: Super Hornet starts on the Ford catapult', cat0.id === 'fa18e' && cat0.cat >= 0 && cat0.carrier === 'cvn78', JSON.stringify(cat0));
+    // sample the launch second by second (in a live battle the jet can be shot down soon after it leaves the deck)
+    const cat1 = await page.evaluate(() => {
+      const g = __apex.game, a = g.group.air;
+      for (let t = 0; t < 16; t++) {
+        g.advance(1);
+        if (a.cat < 0) return { t, cat: a.cat, alt: a.pos.y, speed: a.speed, deck: a.carrier ? a.carrier.pos.y + 19.5 : 0 };
+      }
+      return { t: 16, cat: a.cat, alt: a.pos.y, speed: a.speed, deck: 0 };
+    });
+    ok('carrier: catapult stroke ends airborne at flying speed', cat1.cat < 0 && cat1.alt >= cat1.deck && cat1.speed > 60, `off the deck after ${cat1.t + 1} s at ${cat1.speed.toFixed(0)} m/s, alt ${cat1.alt.toFixed(0)} m`);
+    await page.close();
+  }
+  {
+    const page = await newPage(915, 412);
+    await page.goto(BASE);
+    await page.waitForSelector('.menu-grid');
+    await page.evaluate(() => { const d = __apex.save.data; d.selected.naval = 'ssn774'; __apex.save.save(); });
+    await startBattle(page, 'Combined Arms Ops');
+    // submarine: DIVE/SURF controls appear, fit the layout, and drive the commanded depth
+    await page.evaluate(() => __apex.game.swapTo('naval'));
+    await page.waitForTimeout(600);
+    const r = await overlaps(page);
+    const has = await page.evaluate(() => ['dive', 'surface'].every((id) => !!document.querySelector(`#hud [data-id="${id}"]`)));
+    ok('submarine: DIVE and SURF controls shown without overlaps, ≥ 52 px', has && r.bad.length === 0 && r.off.length === 0 && r.small.length === 0, `${r.n} controls ${r.bad.join(' ')} ${r.small.join(' ')}`);
+    // hold DIVE to take her down, then SURF to come back up (SwiftShader runs the sim slower than real time, so thresholds are small)
+    const hold = async (id, ms) => {
+      const box = await page.locator(`#hud [data-id="${id}"]`).boundingBox();
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2, id: 7 }] });
+      await page.waitForTimeout(ms);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await cdp.detach();
+      return page.evaluate(() => __apex.game.player.depthCmd);
+    };
+    const d0 = await page.evaluate(() => __apex.game.player.depthCmd);
+    const down = await hold('dive', 3000);
+    ok('submarine: holding DIVE deepens the commanded depth', down > d0 + 3, `${d0.toFixed(0)} → ${down.toFixed(0)} m`);
+    const up = await hold('surface', 1200);
+    ok('submarine: holding SURF raises the commanded depth', up < down - 1, `${down.toFixed(0)} → ${up.toFixed(0)} m`);
+    await page.evaluate(() => __apex.game.advance(12));
+    await page.screenshot({ path: `${OUT}/e2e-hud-submarine.png` });
+    await page.evaluate(() => { const d = __apex.save.data; d.selected.naval = 'visby'; __apex.save.save(); });
+    await page.close();
+  }
+
   // ---------------------------------------------------------------- 6. console / WebGL errors
   const webgl = errors.filter((e) => /WebGL|GL_|shader/i.test(e));
   ok('zero console errors', errors.length === 0, errors.slice(0, 5).join(' | '));

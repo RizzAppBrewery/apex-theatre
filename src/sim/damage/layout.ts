@@ -74,8 +74,14 @@ export function getLayout(def: VehicleDef): Layout {
       add('Gunner', 'crew', box(0, 0.2, L * 0.25, 0.7, 0.8, 0.9), 35);
       add('Left Engine', 'engine', box(0.7, 0.6, -0.3, 0.6, 0.6, 1.6), 70);
       add('Right Engine', 'engine', box(-0.7, 0.6, -0.3, 0.6, 0.6, 1.6), 70);
-      add('Main Rotor', 'rotor', box(0, H * 0.45, 0, W * 2.8, 0.3, W * 2.8), 80, true);
-      add('Tail Rotor', 'tail', box(0.3, 0.8, -L * 0.48, 0.3, 2.4, 1.2), 40, true);
+      if (def.air.coaxial) {
+        // contra-rotating pair: losing one rotor is survivable, both is not
+        add('Lower Rotor', 'rotor', box(0, H * 0.4, 0, W * 2.6, 0.25, W * 2.6), 80, true);
+        add('Upper Rotor', 'rotor', box(0, H * 0.58, 0, W * 2.6, 0.25, W * 2.6), 80, true);
+      } else {
+        add('Main Rotor', 'rotor', box(0, H * 0.45, 0, W * 2.8, 0.3, W * 2.8), 80, true);
+        add('Tail Rotor', 'tail', box(0.3, 0.8, -L * 0.48, 0.3, 2.4, 1.2), 40, true);
+      }
       add('Fuel Tank', 'fuel', box(0, -0.1, 0, 1.0, 0.8, 1.6), 60);
       add('Avionics', 'avionics', box(0, 0.1, L * 0.32, 0.6, 0.5, 0.6), 30);
       add('Gun', 'breech', box(0, -H * 0.25, L * 0.25, 0.4, 0.4, 1.4), 40, true);
@@ -83,7 +89,9 @@ export function getLayout(def: VehicleDef): Layout {
       hull.push(box(0, 0, 0, W * 0.2, H * 0.4, L));
       hull.push(box(0, -0.1, -L * 0.08, W, 0.35, L * 0.32)); // wings
       hull.push(box(0, H * 0.25, -L * 0.42, W * 0.4, H * 0.5, L * 0.14)); // tails
-      add('Pilot', 'pilot', box(0, 0.6, L * 0.28, 0.8, 0.9, 1.2), 35);
+      if (def.cls === 'drone') add('Flight Computer', 'pilot', box(0, 0.2, L * 0.3, 0.6, 0.5, 0.8), 35);
+      else if (def.cls === 'bomber') { add('Pilot', 'pilot', box(0.5, 0.9, L * 0.36, 0.8, 0.9, 1.2), 40); add('Mission Commander', 'pilot', box(-0.5, 0.9, L * 0.36, 0.8, 0.9, 1.2), 40); }
+      else add('Pilot', 'pilot', box(0, 0.6, L * 0.28, 0.8, 0.9, 1.2), 35);
       add('Left Engine', 'engine', box(0.55, 0, -L * 0.28, 1.0, 1.0, L * 0.3), 80);
       add('Right Engine', 'engine', box(-0.55, 0, -L * 0.28, 1.0, 1.0, L * 0.3), 80);
       add('Left Wing', 'wing', box(W * 0.3, -0.1, -L * 0.08, W * 0.38, 0.35, L * 0.28), 110, true);
@@ -98,7 +106,9 @@ export function getLayout(def: VehicleDef): Layout {
     const draft = def.naval!.draft;
     const freeboard = H * 0.35;
     hull.push(box(0, (freeboard - draft) / 2, 0, W, freeboard + draft, L));
-    hull.push(box(0, freeboard + H * 0.2, -L * 0.02, W * 0.7, H * 0.4, L * 0.38));
+    if (def.cls === 'submarine') hull.push(box(0, freeboard + H * 0.15, L * 0.2, 1.8, H * 0.35, 8)); // sail
+    else if (def.cls === 'carrier') hull.push(box(-W * 0.36, freeboard + H * 0.45, -L * 0.1, W * 0.12, H * 0.5, L * 0.08)); // island
+    else hull.push(box(0, freeboard + H * 0.2, -L * 0.02, W * 0.7, H * 0.4, L * 0.38));
     const k = def.naval!.compartments;
     for (let i = 0; i < k; i++) {
       const z0 = -L / 2 + (L / k) * i;

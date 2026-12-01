@@ -3,6 +3,7 @@ import { approach, approachAngle, clamp, DEG, smooth, wrapAngle } from '../../..
 import type { Unit } from '../../world/Unit';
 import type { World } from '../../world/World';
 import { kill } from '../../damage/DamageModel';
+import { stepCatapult, stepTrap, checkTrap } from '../naval/carrier';
 
 const _l = new Vector3(), _f = new Vector3(), _left = new Vector3(), _q = new Quaternion(), _iq = new Quaternion(), _e = new Euler();
 const AX_X = new Vector3(1, 0, 0), AX_Y = new Vector3(0, 1, 0), AX_Z = new Vector3(0, 0, 1);
@@ -48,6 +49,8 @@ export function stepAir(u: Unit, dt: number, w: World) {
     }
     return;
   }
+  if (a.prop) u.rotorSpin += dt * (14 + u.throttle * 32);
+  if (stepCatapult(u, dt, w) || stepTrap(u, dt, w)) return;
   const c = u.controls;
   // safety overrides: terrain, bounds, ceiling
   _aim.copy(c.aim);
@@ -60,7 +63,7 @@ export function stepAir(u: Unit, dt: number, w: World) {
     _aim.y = 0.1;
     _aim.normalize();
   }
-  if (!c.directStick || !u.playerControlled) {
+  if ((!c.directStick || !u.playerControlled) && !u.landing) {
     if (agl < 140 || u.pos.y < lookAhead + 120) { _aim.y = Math.max(_aim.y, 0.35); _aim.normalize(); }
     if (u.pos.y > CEILING) { _aim.y = Math.min(_aim.y, -0.1); _aim.normalize(); }
   }
@@ -106,6 +109,7 @@ export function stepAir(u: Unit, dt: number, w: World) {
     kill(u, w.time - u.lastDamageTime < 15 ? u.lastDamagedBy : null, 'Crashed');
     u.pos.y = ground + 1.5;
   }
+  checkTrap(u, w);
 }
 
 const _hv = new Vector3();

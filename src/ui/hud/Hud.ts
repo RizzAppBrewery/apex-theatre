@@ -24,6 +24,7 @@ interface BtnSpec {
 
 const isJet = (u: Unit) => u.domain === 'air' && !u.def.air?.heli;
 const isHeli = (u: Unit) => !!u.def.air?.heli;
+const isSub = (u: Unit) => u.def.cls === 'submarine';
 const hasSlot = (slot: 'secondary' | 'tertiary') => (u: Unit) => u.weaponsInSlot(slot).length > 0;
 const hasMissile = (u: Unit) => u.weapons.some((w) => w.def.kind === 'missile');
 
@@ -43,6 +44,9 @@ export const BUTTONS: BtnSpec[] = [
   { id: 'sensor', label: 'IR', dx: 56, dy: 262, anchor: 'br', size: 'sm', when: (u) => u.def.thermal > 0 },
   { id: 'up', label: '▲', dx: 112, dy: 170, anchor: 'bl', size: 'sm', when: isHeli },
   { id: 'down', label: '▼', dx: 112, dy: 112, anchor: 'bl', size: 'sm', when: isHeli },
+  // clear of the telegraph slider's order labels
+  { id: 'surface', label: 'SURF', dx: 196, dy: 170, anchor: 'bl', size: 'sm', when: isSub },
+  { id: 'dive', label: 'DIVE', dx: 196, dy: 112, anchor: 'bl', size: 'sm', when: isSub },
 ];
 
 const SIZE = { big: 84, md: 60, sm: 52 };
@@ -939,6 +943,10 @@ export class Hud {
     let status = '';
     if (p.domain === 'ground') status = `${Math.round(Math.abs(p.speed) * 3.6)} km/h${p.speed < -0.3 ? ' R' : ''}${g.cruise ? ' · CRUISE' : ''}`;
     if (p.domain === 'naval') status = `${(Math.abs(p.speed) * 1.944).toFixed(0)} kn · ${TELEGRAPH_LABELS[g.telegraph]}`;
+    if (isSub(p)) status += ` · ${Math.round(p.depth)} m${p.depthCmd !== p.depth ? ` → ${Math.round(p.depthCmd)}` : ''} · ${p.submerged() ? 'DEEP' : p.depth > 2 ? 'PERISCOPE' : 'SURFACED'}`;
+    if (isJet(p) && p.cat >= 0) status = 'CATAPULT · HOLD';
+    else if (isJet(p) && p.trap >= 0) status = 'ON DECK · REARMING';
+    else if (isJet(p) && p.landing) status = `FINAL APPROACH · ${Math.round(p.speed * 1.944)} kt`;
     if (isHeli(p)) status = `${Math.round(p.speed * 3.6)} km/h · AGL ${Math.round(p.pos.y - g.world.terrain.surfaceAt(p.pos.x, p.pos.z))} m`;
     ctx.textAlign = 'left';
     if (status) { ctx.fillStyle = '#dfe8ee'; ctx.fillText(status, cx - 110, y - 18); }
@@ -972,6 +980,7 @@ export class Hud {
     if (p.fire > 0) warns.push(['FIRE', '#ff3b4e']);
     if (!p.canFirePrimary()) warns.push(['MAIN GUN DISABLED', '#ffb020']);
     if (p.domain === 'ground' && p.mobility() === 0) warns.push(['IMMOBILIZED', '#ffb020']);
+    if (isSub(p) && p.transient > 0) warns.push(['TRANSIENT · POSITION EXPOSED', '#ffb020']);
     if (!warns.length) return;
     const blink = Math.sin(this.time * 9) > -0.3;
     if (!blink) return;

@@ -1,4 +1,5 @@
 import { Vector3 } from 'three';
+import { launchFromCarrier } from '../vehicles/naval/carrier';
 import { Rng } from '../../core/math';
 import { VEHICLES, type VehicleDef } from '../../data/vehicles';
 import type { Domain } from '../../data/weapons';
@@ -65,6 +66,10 @@ export class BattleDirector {
     // team 0 leans western, team 1 leans eastern, both use mixed fleets
     const lean = team === 0 ? 'west' : 'east';
     const weighted: VehicleDef[] = [];
+    // capital ships are rare: one carrier per team at a time, at most two submarines
+    const alive = (cls: string) => this.world.units.filter((u) => u.alive && u.team === team && u.def.cls === cls).length;
+    p = p.filter((v) => (v.cls !== 'carrier' || alive('carrier') === 0) && (v.cls !== 'submarine' || alive('submarine') < 2));
+    if (!p.length) p = VEHICLES.filter((v) => v.branch === dom && v.cls !== 'carrier' && v.cls !== 'submarine');
     for (const v of p) { weighted.push(v); if (v.faction === lean) weighted.push(v, v); }
     return weighted;
   }
@@ -93,6 +98,9 @@ export class BattleDirector {
       } else pos.y = 1800 + this.rng.range(0, 1400);
     }
     const u = w.spawn(def, team, pos, zone.heading + this.rng.range(-0.15, 0.15));
+    // carrier jets launch off the deck when their carrier is at sea
+    const carrier = def.air?.carrier ? w.carrierFor(team) : null;
+    if (carrier && (initial || this.rng.chance(0.65))) launchFromCarrier(u, carrier);
     u.camo = team === 0 ? { ground: 0, air: 6, naval: 3 }[dom] : { ground: 5, air: 7, naval: 4 }[dom];
     this.spawned[team]++;
     return u;
@@ -102,7 +110,8 @@ export class BattleDirector {
   deploy() {
     for (const team of [0, 1] as Team[]) {
       const counts = this.targetCounts(team);
-      for (const d of Object.keys(counts) as Domain[]) {
+      // ships first so carrier jets can start on the catapults
+      for (const d of (Object.keys(counts) as Domain[]).sort((a, b) => (a === 'naval' ? -1 : 0) - (b === 'naval' ? -1 : 0))) {
         let n = counts[d] - this.activeCount(team, d);
         while (n-- > 0) this.spawnUnit(team, d, undefined, true);
       }
@@ -171,7 +180,8 @@ export class BattleDirector {
   private ambientRadio() {
     const w = this.world;
     const lines: string[] = [];
-    const ships = w.units.filter((u) => u.alive && u.domain === 'naval' && u.team === 0);
+    // only surface combatants with point defence or SAMs can engage sea-skimmers (not submarines)
+    const ships = w.units.filter((u) => u.alive && u.domain === 'naval' && u.team === 0 && u.def.cls !== 'submarine' && u.weapons.some((ws) => ws.def.targets.includes('air')));
     const jets = w.units.filter((u) => u.alive && u.domain === 'air' && !u.def.air?.heli);
     const inbound = [] as string[];
     for (let i = 0; i < w.missiles.count; i++) { const m = w.missiles.items[i]; if (m.spec.seaSkim && m.team === 1) inbound.push(m.weapon.name); }

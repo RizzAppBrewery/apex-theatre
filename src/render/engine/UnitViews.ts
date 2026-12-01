@@ -12,6 +12,8 @@ export interface UnitView {
   gun?: THREE.Group;
   rotor?: THREE.Group;
   tail?: THREE.Group;
+  rotor2?: THREE.Group;
+  prop?: THREE.Group;
   radar?: THREE.Group;
   ciws?: THREE.Group;
   stab?: THREE.Group;
@@ -89,6 +91,8 @@ export class UnitViews {
     }
     if (asset.rotor) v.rotor = mk(asset.rotor, root, asset.rotorPivot);
     if (asset.tailRotor) v.tail = mk(asset.tailRotor, root, asset.tailRotorPivot);
+    if (asset.rotor2) v.rotor2 = mk(asset.rotor2, root, asset.rotor2Pivot);
+    if (asset.prop) v.prop = mk(asset.prop, root, asset.propPivot);
     if (asset.radar) v.radar = mk(asset.radar, u.domain === 'ground' && v.turret ? v.turret : root, u.domain === 'ground' ? asset.radarPivot!.clone().sub(asset.turretPivot) : asset.radarPivot);
     if (asset.ciws) v.ciws = mk(asset.ciws, root, asset.ciwsPivot);
     if (asset.stab) v.stab = mk(asset.stab, root, asset.stabPivot);
@@ -165,6 +169,8 @@ export class UnitViews {
         }
         if (v.rotor) v.rotor.rotation.y = u.rotorSpin;
         if (v.tail) v.tail.rotation.x = u.rotorSpin * 2.2;
+        if (v.rotor2) v.rotor2.rotation.y = -u.rotorSpin;
+        if (v.prop) v.prop.rotation.z = u.rotorSpin;
         if (v.radar) v.radar.rotation.y = world.time * (u.domain === 'naval' ? 1.2 : 2.4);
         if (v.ciws) v.ciws.rotation.y = Math.sin(world.time * 0.3 + u.id) * 1.2;
         if (v.stab) v.stab.rotation.x = -(u.gLoad - 1) * 0.02;

@@ -54,10 +54,12 @@ export class Terrain {
           const hills = 55 * Math.max(0, n.fbm(x / 1100, z / 1100, 5)) * inland + 18 * n.ridge(x / 700, z / 700, 3) * inland;
           return 2 + cliff + hills + 4 * n.noise(x / 90, z / 90);
         }
-        let h = -10 - Math.min(38, -d / 25);
+        // continental shelf, then the deep strait basin offshore where submarines can hide
+        let h = -10 - Math.min(38, -d / 25) - 120 * smoothstep(900, 2600, -d);
         for (const [ix, iz, r, top] of LITTORAL_ISLANDS) {
           const dd = Math.hypot(x - ix, z - iz);
-          h = Math.max(h, top * Math.exp(-(dd * dd) / (r * r)) - 14 + 6 * n.noise(x / 60, z / 60));
+          // each island rises from its own shoulder; away from it the shoulder falls off so the open sea keeps its depth
+          h = Math.max(h, top * Math.exp(-(dd * dd) / (r * r)) - 14 + 6 * n.noise(x / 60, z / 60) - 400 * smoothstep(r * 1.4, r * 2.6, dd));
         }
         return h;
       }
@@ -71,14 +73,15 @@ export class Terrain {
         if (x > -2600) landH = Math.min(landH, -20 + fj * 0.35);
         const chanD = Math.abs(x - 1000 + 220 * n.fbm(z / 1300, 9.9, 2));
         const isle = n.fbm(x / 900 + 11, z / 900 - 4, 4);
-        const islandH = (isle > 0.18 ? (isle - 0.18) * 520 : -40) * smoothstep(160, 520, chanD);
-        const seaH = Math.max(-38, islandH - 12);
+        const islandH = isle > 0.18 ? (isle - 0.18) * 520 * smoothstep(160, 520, chanD) : -400;
+        // the outer sound drops off into a deep trench beyond the skerries
+        const seaH = Math.max(-38 - 110 * smoothstep(500, 2000, x), islandH - 12);
         return landH * (1 - sea) + seaH * sea;
       }
       case 'metro': {
         const coast = 1200 + 300 * n.fbm(x / 2000, 5.5, 3);
         const d = coast - z;
-        if (d < 0) return Math.max(-34, -6 + d / 12);
+        if (d < 0) return Math.max(-34 - 110 * smoothstep(900, 2300, -d), -6 + d / 12);
         const city = Math.abs(x) < 1700 && z > -1200 ? 1 : 0;
         const wall = smoothstep(0, 25, d) * 6;
         const inland = smoothstep(-1200, -2400, z);

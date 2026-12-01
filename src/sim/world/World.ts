@@ -9,7 +9,7 @@ import { Terrain } from './Terrain';
 import { Unit, type Team, type Trackable, type WeaponState } from './Unit';
 import { SpatialGrid } from './SpatialGrid';
 import { WaveField, SEA_STATES } from '../vehicles/naval/waves';
-import { resolveImpact, applyBlast, checkDeath, kill, type ImpactReport } from '../damage/DamageModel';
+import { resolveImpact, applyBlast, applyTorpedo, checkDeath, kill, type ImpactReport } from '../damage/DamageModel';
 import { penKind } from '../ballistics/armor';
 import { pnAccel } from '../ballistics/guidance';
 import { stepGround } from '../vehicles/ground/ground';
@@ -91,6 +91,8 @@ export class World {
   /** focus point for AI LOD (camera/player position) */
   focus = new Vector3();
   windX = 2; windZ = 1;
+  /** enemies each team currently holds a sensor track on (1 Hz); feeds fire missions and the HUD */
+  readonly teamSpotted: [Set<Unit>, Set<Unit>] = [new Set(), new Set()];
 
   constructor(readonly map: MapDef, readonly tod: TimeOfDay, seed = 1) {
     this.rng = new Rng(seed);
@@ -152,12 +154,46 @@ export class World {
     this.stepMissiles(dt);
     this.stepDecoys(dt);
     this.stepCapture(dt);
+    if (this.tick % 60 === 1) this.updateSpotting();
     // remove long-dead wrecks (keep a while for visuals)
     if (this.tick % 60 === 0) this.units = this.units.filter((u) => u.alive || this.time - u.deathTime < 45 || u.isPlayer);
   }
 
+  /** Team sensor picture: an enemy is tracked when any friendly unit within 6 km can see it. */
+  updateSpotting() {
+    for (const team of [0, 1] as Team[]) {
+      const set = this.teamSpotted[team];
+      set.clear();
+      for (const e of this.units) {
+        if (!e.alive || e.team === team) continue;
+        for (const a of this.units) {
+          if (!a.alive || a.team !== team) continue;
+          if (a.pos.distanceToSquared(e.pos) > 6000 * 6000 && !(a.def.radar > 30000 && e.domain !== 'ground')) continue;
+          if (this.canSee(a, e)) { set.add(e); break; }
+        }
+      }
+    }
+  }
+
+  /** First living carrier of a team (carrier aviation launches from and recovers to it). */
+  carrierFor(team: Team): Unit | null {
+    for (const u of this.units) if (u.alive && u.team === team && u.def.cls === 'carrier') return u;
+    return null;
+  }
+
+  /** Whether a weapon can physically engage a target (deep submarines only by torpedo). */
+  canTarget(w: WeaponDef, t: Trackable): boolean {
+    if (t instanceof Unit) {
+      if (!w.targets.includes(t.domain)) return false;
+      if (t.submerged()) return !!w.missile?.torpedo;
+      if (w.missile?.seeker === 'arm' && t.def.radar <= 0) return false;
+    }
+    return true;
+  }
+
   private stepStatus(u: Unit, dt: number) {
     u.cmCooldown = Math.max(0, u.cmCooldown - dt);
+    u.transient = Math.max(0, u.transient - dt);
     u.smokeCooldown = Math.max(0, u.smokeCooldown - dt);
     u.muzzleFlash = Math.max(0, u.muzzleFlash - dt);
     for (const k of ['search', 'lock', 'launch', 'laser'] as const) u.rwr[k] = Math.max(0, u.rwr[k] - dt);
@@ -274,6 +310,16 @@ export class World {
     // missile launchers: from roof / VLS
     outDir.copy(u.controls.aim);
     outPos.copy(u.pos);
+    if (w.def.missile?.torpedo) {
+      // torpedo tubes: bow tubes on a submarine, side tubes below the waterline on a surface ship
+      _c.set(0, 0, 1).applyQuaternion(u.quat);
+      outPos.addScaledVector(_c, def.cls === 'submarine' ? def.dims[2] * 0.46 : def.dims[2] * 0.1);
+      outPos.y = def.cls === 'submarine' ? Math.min(-4, u.pos.y - 2) : -3;
+      outDir.y = 0;
+      if (outDir.lengthSq() < 1e-6) outDir.copy(_c).setY(0);
+      outDir.normalize();
+      return;
+    }
     if (u.domain === 'naval') {
       outPos.addScaledVector(_c.set(0, 0, 1).applyQuaternion(u.quat), def.dims[2] * 0.18);
       outPos.y += def.dims[1] * 0.3;
@@ -358,13 +404,22 @@ export class World {
     let best: Trackable | null = null, bestScore = Infinity;
     const cosCone = Math.cos((coneDeg * Math.PI) / 180);
     this.muzzle(u, u.weapons.find((x) => x.def === w)!, _a, _b);
+    // fire missions (GPS weapons with an all-round "cone") take any target the team holds a track on
+    const fireMission = spec.seeker === 'gps' && spec.lockCone >= 180;
+    const spotted = this.teamSpotted[u.team];
     const consider = (t: Trackable, dom: Domain | 'missile', sig: number) => {
       _c.subVectors(t.pos, u.pos);
       const d = _c.length();
       if (d > spec.range * 1.05 || d < spec.minRange * 0.5) return;
       const cos = _c.dot(aim) / d;
       if (cos < cosCone) return;
-      if (dom !== 'missile' && dom !== 'air' && !this.canSee(u, t as Unit)) return;
+      if (t instanceof Unit && !this.canTarget(w, t)) return;
+      if (spec.seeker === 'arm') {
+        // anti-radiation: homes on the emitter, needs only a clear line to it
+        if (!this.terrain.los(u.pos.x, u.pos.y + 3, u.pos.z, t.pos.x, t.pos.y + 3, t.pos.z, 2)) return;
+      } else if (fireMission && dom !== 'missile') {
+        if (!spotted.has(t as Unit) && !this.canSee(u, t as Unit)) return;
+      } else if (dom !== 'missile' && dom !== 'air' && !this.canSee(u, t as Unit)) return;
       if (dom === 'air' && !this.terrain.los(u.pos.x, u.pos.y + 3, u.pos.z, t.pos.x, t.pos.y, t.pos.z)) return;
       // seeker range by signature
       if (spec.seeker === 'radar' || spec.seeker === 'active') {
@@ -393,6 +448,12 @@ export class World {
   /** Visual/thermal/radar detection used by AI and HUD markers. */
   canSee(u: Unit, t: Unit): boolean {
     const d = u.pos.distanceTo(t.pos);
+    // submarines: deep boats are found only by sonar (or the transient of a launch); a deep boat sees only by sonar
+    if (t.submerged()) {
+      const sonar = u.def.cls === 'submarine' ? 16000 : u.def.cls === 'destroyer' || u.def.cls === 'cruiser' ? 6500 : u.def.cls === 'carrier' ? 3000 : 0;
+      return d < sonar || (t.transient > 0 && d < 9000);
+    }
+    if (u.submerged()) return t.domain === 'naval' && d < 16000 + (t.def.cls === 'carrier' ? 6000 : 0);
     const night = this.isNight() || this.tod === 'storm';
     let range = t.domain === 'air' ? 9000 : t.domain === 'naval' ? 12000 : 3500;
     if (night && !u.hasThermal()) range *= 0.35;
@@ -436,15 +497,17 @@ export class World {
       // bombs: target point is locked target or the ground where we aim
       if (target) m.aimPoint.copy(target.pos);
       else this.groundPointAlong(u.pos, u.controls.aim, m.aimPoint);
-      m.vel.copy(u.vel);
-    } else {
-      const launchSpeed = u.domain === 'air' ? u.speed + 30 : spec.vls ? 40 : 60;
+    }
+    if (spec.speed === 0) m.vel.copy(u.vel); // unpowered glide bombs fall away at the launching aircraft's speed
+    else {
+      const launchSpeed = spec.torpedo ? 12 : u.domain === 'air' ? u.speed + 30 : spec.vls ? 40 : 60;
       m.vel.copy(_b).multiplyScalar(launchSpeed);
       if (u.domain === 'air') m.vel.add(_c.set(0, -8, 0));
     }
     w.ammo--;
     w.cooldown = w.def.reload;
     w.salvoCount++;
+    if (u.def.cls === 'submarine') u.transient = spec.torpedo ? 10 : 25; // launch noise gives the boat away
     if (target instanceof Unit) {
       if (spec.seeker === 'radar' || spec.seeker === 'active' || spec.seeker === 'saclos') target.rwr.launch = 4;
       else target.rwr.launch = 2.5;
@@ -666,7 +729,13 @@ export class World {
       const groundTarget = m.target instanceof Unit ? m.target.domain !== 'air' : s.seeker === 'gps' || (s.seeker === 'saclos' && false);
       // top attack loft / sea skim profiles
       if (s.topAttack && groundTarget && dist > 250) _a.y += Math.min(180, dist * 0.25);
-      if (s.seaSkim && dist > 900) {
+      // rocket artillery: chase a point that sits above the target by 0.8x the remaining ground range. The
+      // rocket climbs at ~39°, tops out near 0.29x the launch range, then the point slides down and the
+      // dive steepens toward vertical (h = 0.8·x·ln(D/x) - a lofted arc with a near-vertical terminal plunge).
+      const hd = Math.hypot(_a.x - m.pos.x, _a.z - m.pos.z);
+      const lofting = s.loft && hd > 150;
+      if (lofting) _a.y += Math.min(9000, hd * 0.8);
+      if (s.seaSkim && dist > 900 && !s.torpedo) {
         // altitude-hold: steer toward a point 350 m ahead at skimming height (terrain-following over land)
         const hx = _a.x - m.pos.x, hz = _a.z - m.pos.z, hl = Math.hypot(hx, hz) || 1;
         const look = Math.min(350, hl);
@@ -686,8 +755,8 @@ export class World {
       }
       // guidance
       const tVel = m.target ? m.target.vel : _c.set(0, 0, 0);
-      const maxA = s.maxG * 9.81 * (isBomb ? 1 : Math.min(1, speed / 200));
-      if (s.seeker === 'saclos' || (s.vls && m.time < 1.2) || (s.topAttack && dist > 250) || (s.seaSkim && dist > 900)) {
+      const maxA = s.maxG * 9.81 * (isBomb ? 1 : Math.min(1, speed / (s.torpedo ? 20 : 200)));
+      if (s.seeker === 'saclos' || (s.vls && m.time < 1.2) || (s.topAttack && dist > 250) || (s.seaSkim && dist > 900) || lofting) {
         // command-to-point pursuit
         _b.subVectors(_a, m.pos).normalize().multiplyScalar(Math.max(speed, 50)).sub(m.vel).multiplyScalar(3);
         _b.y += 9.81 * 0.15;
@@ -696,9 +765,10 @@ export class World {
         pnAccel(m.pos, m.vel, _a, tVel, s.navN, maxA, _b);
       }
       m.vel.addScaledVector(_b, dt);
-      m.vel.y -= 9.81 * dt * (isBomb ? 1 : 0.15);
-      if (!isBomb && m.time > 0.3 && speed > 1) m.vel.setLength(Math.max(Math.min(m.vel.length(), s.speed * 1.05), 40));
+      if (!s.torpedo) m.vel.y -= 9.81 * dt * (isBomb ? 1 : 0.15);
+      if (!isBomb && m.time > 0.3 && speed > 1) m.vel.setLength(Math.max(Math.min(m.vel.length(), s.speed * 1.05), Math.min(40, s.speed * 0.8)));
       m.pos.addScaledVector(m.vel, dt);
+      if (s.torpedo && m.pos.y > -1.5) { m.pos.y = -1.5; if (m.vel.y > 0) m.vel.y = 0; }
 
       // proximity fuse
       let detonate = false;
@@ -728,6 +798,12 @@ export class World {
         _dir.subVectors(m.pos, m.prevPos).normalize();
         for (const u of this.grid.query(m.pos.x, m.pos.z, seg + 120)) {
           if (u === m.owner || !u.alive || u.team === m.team) continue;
+          if (s.torpedo) {
+            // a torpedo runs under the hull: detonate when inside the ship's footprint
+            if (u.domain !== 'naval') continue;
+            if (Math.abs(this.localZ(u, m.pos)) < u.def.dims[2] * 0.5 && Math.abs(this.localX(u, m.pos)) < u.def.dims[0] * 0.5 + 3) { hitUnit = u; detonate = true; break; }
+            continue;
+          }
           const R = Math.max(u.def.dims[0], u.def.dims[2]) * 0.6 + 2;
           if (distPointSegment(u.pos, m.prevPos, m.pos) > R + 2) continue;
           // homing terminal: a seeker that passes within the hull envelope of its own target strikes it
@@ -749,8 +825,8 @@ export class World {
         }
       }
       const ground = this.terrain.heightAt(m.pos.x, m.pos.z);
-      if (!detonate && m.pos.y <= Math.max(ground, 0)) detonate = true;
-      if (!detonate && m.time > (s.range / Math.max(s.speed, 200)) * 1.4 + 6) detonate = true;
+      if (!detonate && m.pos.y <= (s.torpedo ? ground : Math.max(ground, 0))) detonate = true;
+      if (!detonate && m.time > (s.range / Math.max(s.speed, s.torpedo ? 15 : 200)) * 1.4 + 6) detonate = true;
       if (!m.target && s.seeker !== 'saclos' && s.seeker !== 'gps') { m.lost += dt; if (m.lost > 5) detonate = true; }
       if (!detonate && !isBomb && m.target && !(m.target instanceof Missile) && m.time > 0.5) {
         // lost track if target leaves seeker gimbal
@@ -759,7 +835,12 @@ export class World {
       }
       if (detonate) {
         m.alive = false;
-        this.explode(m.pos, s.explosive, m.owner, m.weapon.name, ground < 0 && m.pos.y < 2, hitUnit ?? undefined);
+        if (s.torpedo) {
+          // under-keel shock: the gas bubble breaks the keel; damage scales with displacement
+          const victim = hitUnit ?? (m.target instanceof Unit && m.target.alive && m.target.pos.distanceTo(m.pos) < s.prox + m.target.def.dims[0] ? m.target : null);
+          this.bus.emit('explosion', { pos: m.pos.clone().setY(0), kg: s.explosive, water: true, air: false });
+          if (victim) { const rep = applyTorpedo(victim, m.pos, s.explosive, m.owner, this.time, m.weapon.name); this.onReport(rep); }
+        } else this.explode(m.pos, s.explosive, m.owner, m.weapon.name, ground < 0 && m.pos.y < 2, hitUnit ?? undefined);
       }
     }
   }
@@ -811,6 +892,9 @@ export class World {
     for (let i = 0; i < this.missiles.count; i++) { const m = this.missiles.items[i]; if (m.alive && m.target === t) n++; }
     return n;
   }
+
+  private localZ(u: Unit, p: Vector3) { return (p.x - u.pos.x) * Math.sin(u.heading) + (p.z - u.pos.z) * Math.cos(u.heading); }
+  private localX(u: Unit, p: Vector3) { return (p.x - u.pos.x) * Math.cos(u.heading) - (p.z - u.pos.z) * Math.sin(u.heading); }
 
   enemiesOf(u: Unit) { return this.units.filter((t) => t.alive && t.team !== u.team); }
 }

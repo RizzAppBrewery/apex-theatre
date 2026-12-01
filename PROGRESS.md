@@ -13,13 +13,13 @@ Live log of what is built, verified and still open. Newest first.
   - AI: tiered update rates (60/30/10 Hz) and three skill levels.
   - Battle Director: per-domain quotas, reserves and tickets, capture bleed and radio callouts.
 - **Content.**
-  - 19 vehicles:
+  - 29 vehicles:
 
     | Branch | Count | Vehicles |
     | --- | --- | --- |
-    | Ground | 8 | M1A2 SEPv3, Leopard 2A8, T-90M, K2, CV90/40, M2A4, Pantsir, Skyranger |
-    | Air | 6 | F-35A, F-22A, Su-57, Typhoon, A-10C, AH-64E |
-    | Naval | 5 | Arleigh Burke Flight III, Visby, Type 055, Skjold, CB90 |
+    | Ground | 12 | M1A2 SEPv3, Leopard 2A8, T-90M, K2, Challenger 3, Leclerc XLR, CV90/40, M2A4, Pantsir, Skyranger, Stryker M-SHORAD, M142 HIMARS |
+    | Air | 10 | F-35A, F-22A, Su-57, Typhoon, F/A-18E (carrier), A-10C, B-21 Raider, MQ-9 Reaper, AH-64E, Ka-52 |
+    | Naval | 7 | Arleigh Burke Flight III, Visby, Type 055, Skjold, CB90, Virginia SSN, Ford CVN |
 
   - 4 maps: Strait Littoral, Granite Fjords, Harbor Metropolis, Alpine Valley. Each has 5 times of day and weather.
   - 13 campaign missions with objective tracking and stars.
@@ -67,7 +67,7 @@ Live log of what is built, verified and still open. Newest first.
 | Phase | Status |
 |---|---|
 | 1. Controls / camera / UI overhaul | **done**: every touch target is now ≥ 52 px (HUD buttons, top bar, sliders, menus), the ticket strip centres in the free gap, and a 12-step Boot Camp tutorial (look, drive, sight, thermal, engage, hot-swap, lock, launch, CM, helm, telegraph, naval gunnery) watches real game state, pulses the relevant control, can skip a step, and pays 1,500 CR once. E2E drives the whole tutorial through real taps. |
-| 2. New units (HIMARS, Challenger 3, Leclerc, Stryker M-SHORAD, F/A-18E, Ka-52, MQ-9, B-21, Virginia SSN, Ford CVN) | pending |
+| 2. New units (HIMARS, Challenger 3, Leclerc, Stryker M-SHORAD, F/A-18E, Ka-52, MQ-9, B-21, Virginia SSN, Ford CVN) | **done**: ten new vehicles with 24–95-part procedural models and full module layouts. New weapons: GMLRS/ATACMS with lofted arcs and a near-vertical terminal dive, AARGM-ER anti-radiation seeker (locks only radar emitters with line of sight), Mk 48 / Mk 54 / Yu-7 torpedoes (underwater run, keel-break flooding), Tomahawk, Vikhr, Igla, ESSM, JDAM. Team sensor picture lets artillery fire on anything a friendly unit spots. Submarine depth control (DIVE/SURF), sonar-only detection when deep, launch transients that give the boat away. Ford carrier with EMALS catapult launches, arrested landings on the angled deck, rearm/refuel and relaunch; carrier jets RTB when out of ordnance. Coaxial Ka-52 rotors, MQ-9 pusher prop. Seabeds now shelve into deep basins offshore on all three sea maps so submarines have room. New unit tests (models, torpedo kill, sub detection, ARM lock, HIMARS fire mission, catapult/trap) and E2E checks (catapult launch, submarine helm controls). |
 | 3. Call-ins (FPV/Switchblade, 155 mm barrage, AWACS, laser airstrike, ECM, LWR auto-smoke) | pending |
 | 4. Weather, persistent wrecks/destruction, cinematic kill cam, spectator free cam | pending |
 | 5. Dynamic Conquest, career/medals (done), challenges (done), callsigns (done), audio/haptics polish | partly done |
