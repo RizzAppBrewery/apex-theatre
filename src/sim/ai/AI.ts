@@ -128,7 +128,8 @@ export class AIController {
       else if (cls === 'artillery') pref = t.domain === 'ground' ? (t.def.cls === 'spaa' || t.def.cls === 'artillery' ? 0.5 : 1) : 1.3;
       else if (cls === 'submarine') pref = t.domain === 'naval' ? (t.def.cls === 'carrier' ? 0.4 : 0.7) : 1.5;
       else if (u.domain === 'naval') pref = t.domain === 'naval' ? (t.def.cls === 'submarine' ? 0.5 : 0.7) : t.domain === 'air' ? 1 : 1.3;
-      if (t.isPlayer) pref *= 0.85;
+      // a freshly spawned or swapped-in vehicle gets a few seconds to get its bearings
+      if (t.shield > 0) pref *= 6;
       const score = d * pref;
       if (score < bestScore) { bestScore = score; best = t; }
     }
@@ -193,6 +194,7 @@ export class AIController {
     const d = u.pos.distanceTo(t.pos);
     const dom = t instanceof Missile ? 'air' : (t as Unit).domain;
     if (!(t instanceof Missile) && w.inboundCount(t) >= (dom === 'naval' ? 3 : 2)) return false;
+    if (t instanceof UnitClass && t.shield > 0) return false;
     for (const ws of u.weapons) {
       const m = ws.def.missile;
       if (!m || ws.ammo <= 0 || ws.cooldown > 0) continue;

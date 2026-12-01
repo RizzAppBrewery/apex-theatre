@@ -30,6 +30,10 @@ import type { AppLike, BattleResult, BattleSetup } from './types';
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _d = new THREE.Vector3(), _m = new THREE.Vector3();
 /** Soft gun convergence: the gun only takes the air intercept when it lies within 4° of the sight line. */
 const CONVERGE_COS = Math.cos(4 * Math.PI / 180);
+/** Seconds of spawn protection after spawning or swapping into a vehicle (ends early when you fire). */
+export const SPAWN_SHIELD_S = 6;
+/** Padlock camera easing rate (1/s). */
+const PADLOCK_RATE = 2.2;
 
 export interface FeedItem { text: string; tone: 'info' | 'good' | 'bad' | 'warn'; t: number }
 
@@ -211,6 +215,13 @@ export class Game {
     }
     this.player = u;
     u.isPlayer = true;
+    // spawn protection: a few seconds before the enemy will launch at the new vehicle, and missiles already
+    // homing on it lose their track (they were fired at an AI, not at a player who has not seen them yet)
+    u.shield = SPAWN_SHIELD_S;
+    for (let i = 0; i < this.world.missiles.count; i++) {
+      const m = this.world.missiles.items[i];
+      if (m.alive && m.target === u) { m.target = null; m.decoyed = true; }
+    }
     const s = this.app.save.data.settings;
     u.callsign = `${s.callsign} ${s.hullNumber}`;
     u.hull = s.hullNumber;
@@ -358,6 +369,8 @@ export class Game {
     const near = (p: THREE.Vector3, r: number) => p.distanceToSquared(this.scene.camera.position) < r * r;
     this.unsub.push(
       b.on('shot', ({ unit, weapon, pos }) => {
+        // opening fire ends spawn protection
+        if (unit === this.player) unit.shield = 0;
         if (!near(pos, 6000)) return;
         audio.shot(weapon.sound, pos, unit.id, weapon.caliber);
         if (unit === this.player) {
@@ -366,6 +379,7 @@ export class Game {
         }
       }),
       b.on('missileLaunch', ({ m }) => {
+        if (m.owner && m.owner === this.player) m.owner.shield = 0;
         if (near(m.pos, 6000)) audio.shot('missile', m.pos, m.owner?.id ?? 0, 0);
         if (m.owner === this.player && m.weapon.id !== 'excalibur') this.app.haptic('medium');
         if (m.target === this.player) this.app.haptic('warning');
@@ -722,9 +736,12 @@ export class Game {
     // it holds the lead point instead, so the sight sits where the burst has to go
     const pl = p.lock;
     if (this.padlock && !dragging && pl instanceof Unit && pl.alive && pl.domain === 'air') {
-      _v.subVectors(this.gunSol.target === pl ? this.gunSol.lead : pl.pos, this.scene.camera.position).normalize();
+      // feed-forward: aim ahead by the target's motion over the easing time constant, so a crossing jet is held
+      // on the point instead of trailed by the follow lag
+      _v.copy(this.gunSol.target === pl ? this.gunSol.lead : pl.pos).addScaledVector(pl.vel, 1 / PADLOCK_RATE);
+      _v.sub(this.scene.camera.position).normalize();
       const ty = Math.atan2(_v.x, _v.z), tp = Math.asin(clamp(_v.y, -1, 1));
-      const k = Math.min(1, dt * 2.2);
+      const k = Math.min(1, dt * PADLOCK_RATE);
       this.rig.yaw = wrapAngle(this.rig.yaw + wrapAngle(ty - this.rig.yaw) * k);
       this.rig.pitch += (tp - this.rig.pitch) * k;
     }
@@ -1029,7 +1046,7 @@ export class Game {
     if (this.ended) return;
     const w = this.world;
     const p = this.player;
-    if (p) w.focus.copy(p.pos);
+    if (p) { w.focus.copy(p.pos); if (p.shield > 0) p.shield = Math.max(0, p.shield - dt); }
     else if (this.spectator) w.focus.copy(this.scene.camera.position);
     w.step(dt, this.ai.step);
     this.director?.step(dt);

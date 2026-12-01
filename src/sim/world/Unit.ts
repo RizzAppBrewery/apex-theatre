@@ -139,6 +139,8 @@ export class Unit implements Trackable {
   removed = false;
   /** self-protection jammer radiating (def.ecm > 0) */
   ecmOn = false;
+  /** Spawn protection (s): enemy AI will not launch missiles at this unit and avoids picking it while > 0. */
+  shield = 0;
   /** strongest enemy jamming on this unit's radar, 0..1 (updated at 2 Hz) */
   jammed = 0;
 

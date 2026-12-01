@@ -646,6 +646,13 @@ export class Hud {
     this.drawFeed(ctx, lx, y + 6);
     this.drawWeapons(ctx, W, H, p);
     this.drawWarnings(ctx, W, H, p);
+    if (p.alive && p.shield > 0) {
+      // spawn protection countdown, under the ticket strip
+      ctx.textAlign = 'center';
+      ctx.font = '700 12px "Roboto Condensed", sans-serif';
+      ctx.fillStyle = `rgba(74,222,222,${0.6 + 0.4 * Math.sin(this.time * 6) ** 2})`;
+      ctx.fillText(`SPAWN PROTECTION ${Math.ceil(p.shield)}s · ends when you fire`, W / 2, 62);
+    }
     this.drawSupport(ctx, W);
     this.drawEvents(ctx, W, H, dt);
     this.updateTutorial();
@@ -899,7 +906,7 @@ export class Hud {
     if (this.labelFree(x, y + s + 9, 84, 11, true)) {
       ctx.font = '600 10px "Roboto Mono", monospace';
       ctx.globalAlpha = own ? 1 : 0.75;
-      ctx.fillText(`${(d / 1000).toFixed(1)}km ${closure >= 0 ? '▸+' : '◂-'}${Math.abs(Math.round(closure * 3.6))}`, x, y + s + 9);
+      ctx.fillText(`${(d / 1000).toFixed(1)}km ${closure >= 0 ? '+' : '-'}${Math.abs(Math.round(closure * 3.6))}`, x, y + s + 9);
     }
     ctx.restore();
   }

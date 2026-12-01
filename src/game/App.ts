@@ -4,6 +4,7 @@ import { SaveSystem } from '../core/SaveSystem';
 import { GfxCore } from '../render/engine/Renderer';
 import { Showroom } from '../render/engine/Showroom';
 import { VEHICLE_BY_ID } from '../data/vehicles';
+import { applyBetaUnlocks } from './beta';
 import { audio } from '../audio/AudioEngine';
 import { Game } from './Game';
 import { applyResult, MEDALS } from './progression';
@@ -34,6 +35,7 @@ export class App implements AppLike {
     this.canvas = document.getElementById('gl') as HTMLCanvasElement;
     this.hudRoot = document.getElementById('hud')!;
     this.uiRoot = document.getElementById('ui')!;
+    if (applyBetaUnlocks(this.save.data)) this.save.save();
     this.gfx = new GfxCore(this.canvas, this.save.data.settings.quality);
     this.showroom = new Showroom(this.gfx);
     audio.applySettings(this.save.data.settings);

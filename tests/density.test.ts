@@ -149,3 +149,21 @@ describe('air targeting', () => {
     expect(inSolution(cam, jet.pos.clone().normalize(), lead, jet)).toBe(false);
   });
 });
+
+describe('spawn protection', () => {
+  it('enemy SAMs hold their missiles while a vehicle is shielded, then engage', async () => {
+    const { AIController } = await import('../src/sim/ai/AI');
+    const w = new World(MAP_BY_ID.hormuz, 'noon', 42);
+    const sam = w.spawn(VEHICLE_BY_ID.pantsir, 0, new Vector3(-2000, 0, -1500), 0);
+    const jet = w.spawn(VEHICLE_BY_ID.a10c, 1, new Vector3(-2000, 700, 2500), Math.PI);
+    jet.shield = 6;
+    const ai = new AIController(w, 'ace', 1);
+    let at = -1;
+    w.bus.on('missileLaunch', ({ m }) => { if (m.target === jet && at < 0) at = w.time; });
+    for (let i = 0; i < 60 * 20 && at < 0; i++) {
+      w.step(1 / 60, (u, dt) => { if (u === sam) ai.step(u, dt); else { u.controls.aim.set(0, 0, -1); u.controls.throttle = 0.8; } });
+      jet.shield = Math.max(0, jet.shield - 1 / 60);
+    }
+    expect(at).toBeGreaterThanOrEqual(6);
+  }, 30000);
+});

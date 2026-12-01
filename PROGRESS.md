@@ -86,3 +86,9 @@ Live log of what is built, verified and still open. Newest first.
   - 129 unit tests: density, staging separation, squad waves, jet altitude bands, lead point, assist cones, 72 px tap priority, LOCK order and cycle, solution test.
   - The draw-call audit now runs each preset at its largest size: worst 75 of 120 at 60 units.
   - The E2E adds a 44-unit Skyranger battle at 915×412. It checks 30+ units in play, a real-tap LOCK on a crossing jet with the tone settling, aircraft markers and gun solution, a tap 50 px off the marker still locking, the TRACK toggle, IN SOLUTION on the lead pip, and hits on the jet.
+
+## Beta build: spawn protection and unlock-all
+- **Spawn protection.** Measured: a freshly spawned or swapped-in jet drew enemy missiles within 1–8 s. Now, for 6 s after spawning or swapping (`SPAWN_SHIELD_S`), the enemy AI will not launch missiles at that vehicle and ranks it far down its target list. Missiles already homing on it lose their track. The HUD shows a SPAWN PROTECTION countdown, and the protection ends as soon as the player fires. The AI no longer prefers the player over other targets.
+- **Beta unlock.** `src/game/beta.ts` (`BETA_UNLOCK_ALL = true`): every vehicle is added to the save and every campaign mission is open. The menu reads "MODERN ARMS · BETA". Set it to false for a release build.
+- **TRACK camera feed-forward.** The padlock aims ahead by the target's motion over its easing time, so a crossing jet stays on the lead circle (0.1–0.3° error, down from 0.7°).
+- **Verified.** 130 unit tests, including the new check that a SAM holds fire on a shielded jet until protection ends (without protection it fires at 2 s). All 92 E2E checks pass.

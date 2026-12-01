@@ -1,5 +1,6 @@
 import type { App } from '../game/App';
 import { MAX_SCALE, SCALE_OPTIONS, defaultScale, missionScale, missionReserve } from '../game/scale';
+import { BETA_UNLOCK_ALL } from '../game/beta';
 import { reserveFor } from '../sim/ai/BattleDirector';
 import { defaultCamo } from '../game/App';
 import { VEHICLES, VEHICLE_BY_ID, byBranch, type VehicleDef } from '../data/vehicles';
@@ -48,7 +49,7 @@ export function mainMenu(app: App): HTMLElement {
   const prog = d.career.challengeDay === today() ? d.career.challengeProgress : {};
   return h('div', { class: 'screen dim' },
     h('div', { class: 'topbar' },
-      h('div', { class: 'brand' }, h('h1', null, 'APEX ', h('b', null, 'THEATER')), h('small', null, 'MODERN ARMS')),
+      h('div', { class: 'brand' }, h('h1', null, 'APEX ', h('b', null, 'THEATER')), h('small', null, BETA_UNLOCK_ALL ? 'MODERN ARMS · BETA' : 'MODERN ARMS')),
       h('div', { class: 'row' },
         h('span', { class: 'chip' }, 'CR ', h('b', { class: 'num' }, d.credits.toLocaleString())),
         h('span', { class: 'chip' }, h('b', null, lv.name), h('span', { class: 'num' }, ` ${lv.into}/${lv.need}`)))),
@@ -173,7 +174,7 @@ export function campaignScreen(app: App): HTMLElement {
   const d = app.save.data;
   const list = h('div', { class: 'grid-cards scroll grow', style: 'margin-top:10px;align-content:start' });
   MISSIONS.forEach((m, i) => {
-    const prev = i === 0 || (d.campaign[MISSIONS[i - 1].id]?.stars ?? 0) > 0 || d.settings.sandbox;
+    const prev = i === 0 || (d.campaign[MISSIONS[i - 1].id]?.stars ?? 0) > 0 || d.settings.sandbox || BETA_UNLOCK_ALL;
     const stars = d.campaign[m.id]?.stars ?? 0;
     list.appendChild(h('button', { class: `vcard ${prev ? '' : 'locked'}`, disabled: !prev, on: { click: () => app.setScreen(briefing(app, m)) } },
       h('small', null, `${String(i + 1).padStart(2, '0')} · ${MAP_BY_ID[m.map].name} · ${m.tod.toUpperCase()}`),
