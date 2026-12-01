@@ -9,6 +9,8 @@ import type { HudButtonPos } from '../../core/SaveSystem';
 import type { Game } from '../../game/Game';
 import { h, clear } from '../dom';
 import { CALL_INS, AWACS_SECONDS, gridRef } from '../../sim/support/Support';
+import { RADAR_GROUND_RANGE } from '../../sim/world/Structures';
+import { SPEC_LABEL } from '../../game/Spectator';
 
 const _v = new THREE.Vector3(), _u = new THREE.Vector3(), _q = new THREE.Quaternion();
 
@@ -94,6 +96,7 @@ export class Hud {
   constructor(readonly game: Game) {
     this.root = game.app.hudRoot;
     clear(this.root);
+    this.root.classList.remove('killcam');
     this.root.style.display = 'block';
     this.canvas = h('canvas');
     this.ctx = this.canvas.getContext('2d')!;
@@ -154,6 +157,131 @@ export class Hud {
     this.placeButtons();
     this.trLeft = 0;
     if (this.tut) this.tut.lit = [];
+  }
+
+  /** Spectator controls: camera, unit browse, auto director, slow motion, map, pause. */
+  buildSpectator() {
+    clear(this.layer);
+    this.btns.clear();
+    clear(this.topRight);
+    const sp = this.game.spectator!;
+    const tb = (id: string, label: string, title: string, act: () => void) => {
+      const b = h('button', { 'data-id': id, title, 'aria-label': title }, label);
+      b.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      b.addEventListener('click', (e) => { e.stopPropagation(); act(); this.refreshSpectator(); });
+      this.topRight.appendChild(b);
+      return b;
+    };
+    tb('spec-prev', '◀', 'Previous unit', () => sp.cycle(-1));
+    tb('spec-next', '▶', 'Next unit', () => sp.cycle(1));
+    tb('spec-cam', 'TRACK', 'Camera', () => sp.cycleMode());
+    tb('spec-auto', 'AUTO', 'Auto director', () => sp.toggleAuto());
+    tb('spec-slow', '×¼', 'Slow motion', () => sp.toggleSlow());
+    tb('map', 'MAP', 'Tactical map', () => this.toggleMap());
+    tb('pause', 'II', 'Pause', () => this.game.togglePause());
+    this.trLeft = 0;
+    this.refreshSpectator();
+  }
+
+  private refreshSpectator() {
+    const sp = this.game.spectator;
+    if (!sp) return;
+    const q = (id: string) => this.topRight.querySelector(`[data-id="${id}"]`) as HTMLElement | null;
+    const cam = q('spec-cam');
+    if (cam) cam.textContent = SPEC_LABEL[sp.mode];
+    q('spec-auto')?.classList.toggle('on', sp.auto);
+    q('spec-slow')?.classList.toggle('on', sp.slow);
+  }
+
+  /** Spectator overlay: score strip, every unit marked in its side's colour, the focus card and the feeds. */
+  private drawSpectator(ctx: CanvasRenderingContext2D, W: number, H: number, dt: number) {
+    const g = this.game;
+    const sp = g.spectator!;
+    if (Math.floor(this.time * 4) !== Math.floor((this.time - dt) * 4)) this.refreshSpectator();
+    ctx.textBaseline = 'middle';
+    if (g.killCam) { this.drawKillCam(ctx, W, H); return; }
+    const cam = g.scene.camera.position;
+    const pt = { x: 0, y: 0 };
+    const deckShip = sp.mode === 'deck' ? sp.shown() : null;
+    // unit markers
+    for (const u of g.world.units) {
+      if (!u.alive || (sp.mode === 'cockpit' && u === sp.focus) || (sp.mode === 'deck' && u === deckShip)) continue;
+      const d = u.pos.distanceTo(cam);
+      if (d > 6000) continue;
+      _u.copy(u.pos);
+      _u.y += u.domain === 'ground' ? u.def.dims[1] + 2.5 : u.domain === 'naval' ? u.def.dims[1] + 6 : 4;
+      if (!this.project(_u, pt) || pt.x < -20 || pt.x > W + 20 || pt.y < -20 || pt.y > H + 20) continue;
+      const col = u.team === 0 ? '#4fb3ff' : '#ff3b4e';
+      ctx.strokeStyle = ctx.fillStyle = col;
+      ctx.lineWidth = u === sp.focus ? 2 : 1.2;
+      const s = u === sp.focus ? 7 : 4;
+      ctx.beginPath();
+      if (u.domain === 'air') { ctx.moveTo(pt.x, pt.y + s); ctx.lineTo(pt.x - s, pt.y - s); ctx.lineTo(pt.x + s, pt.y - s); ctx.closePath(); }
+      else if (u.domain === 'naval') ctx.rect(pt.x - s, pt.y - s * 0.6, s * 2, s * 1.2);
+      else { ctx.moveTo(pt.x, pt.y - s); ctx.lineTo(pt.x + s, pt.y); ctx.lineTo(pt.x, pt.y + s); ctx.lineTo(pt.x - s, pt.y); ctx.closePath(); }
+      ctx.stroke();
+      if (d < 2500 || u === sp.focus) {
+        ctx.textAlign = 'center';
+        ctx.font = '600 10px "Roboto Condensed", sans-serif';
+        ctx.fillText(u.callsign ? `${u.def.short} · ${u.callsign}` : u.def.short, pt.x, pt.y - 12);
+      }
+    }
+    for (const st of g.world.structures.list) {
+      if (st.pos.distanceTo(cam) > 6000) continue;
+      _u.copy(st.pos); _u.y += st.h + 4;
+      if (!this.project(_u, pt)) continue;
+      this.structureIcon(ctx, st.kind, pt.x, pt.y, 6, !st.alive ? 'rgba(170,180,186,0.7)' : st.team === 0 ? '#4fb3ff' : '#ff3b4e', st.alive);
+    }
+    this.drawTop(ctx, W, 8);
+    // camera / director caption under the score strip (same centre line, clear of the button bar)
+    const right = Math.min(W, (this.trLeft || W - 310) - 8);
+    ctx.textAlign = 'center';
+    ctx.font = '700 10px "Roboto Condensed", sans-serif';
+    ctx.fillStyle = '#ffb020';
+    ctx.fillText(`SPECTATING · ${SPEC_LABEL[sp.mode]}${sp.auto ? ' · AUTO' : ''}${sp.slow ? ' · ×¼' : ''}`, Math.min(W / 2, (124 + right) / 2), 52);
+    // focus card
+    const u = sp.mode === 'missile' && sp.missile ? null : sp.shown();
+    const x = 12, y = H - 78;
+    ctx.fillStyle = 'rgba(8,12,16,0.62)';
+    ctx.fillRect(x, y, 230, 64);
+    ctx.textAlign = 'left';
+    if (u) {
+      ctx.fillStyle = u.team === 0 ? '#4fb3ff' : '#ff3b4e';
+      ctx.fillRect(x, y, 4, 64);
+      ctx.font = '800 14px "Roboto Condensed", sans-serif';
+      ctx.fillText(u.def.name, x + 12, y + 14);
+      ctx.fillStyle = '#9fb7c8';
+      ctx.font = '600 11px "Roboto Condensed", sans-serif';
+      ctx.fillText(`${u.team === 0 ? 'BLUE' : 'RED'} · ${u.def.role}${u.callsign ? ` · ${u.callsign}` : ''}`, x + 12, y + 31);
+      const hp = Math.round(u.totalModuleHealth() * 100);
+      const spd = Math.round(Math.abs(u.domain === 'air' ? u.vel.length() : u.speed) * 3.6);
+      ctx.fillStyle = '#dfe8ee';
+      ctx.font = '600 11px "Roboto Mono", monospace';
+      ctx.fillText(`${u.alive ? `HP ${hp}%` : 'DESTROYED'}  ${spd} km/h${u.domain === 'air' ? `  ${Math.round(u.pos.y)} m` : ''}  K ${u.kills}`, x + 12, y + 49);
+    } else if (sp.missile) {
+      const m = sp.missile;
+      ctx.fillStyle = m.team === 0 ? '#4fb3ff' : '#ff3b4e';
+      ctx.fillRect(x, y, 4, 64);
+      ctx.font = '800 14px "Roboto Condensed", sans-serif';
+      ctx.fillText(m.weapon.name, x + 12, y + 14);
+      ctx.fillStyle = '#9fb7c8';
+      ctx.font = '600 11px "Roboto Condensed", sans-serif';
+      ctx.fillText(`from ${m.owner?.def.short ?? '—'}${m.target && 'def' in m.target ? ` → ${(m.target as Unit).def.short}` : ''}`, x + 12, y + 31);
+      ctx.fillStyle = '#dfe8ee';
+      ctx.font = '600 11px "Roboto Mono", monospace';
+      ctx.fillText(m.alive ? `${Math.round(m.vel.length() * 3.6)} km/h  ${m.time.toFixed(1)} s` : 'IMPACT', x + 12, y + 49);
+    }
+    this.drawFeed(ctx, 12, 40);
+    this.drawEvents(ctx, W, H, dt);
+    if (this.mapOpen) this.drawMap(ctx, W, H);
+    if (this.endText) {
+      ctx.fillStyle = 'rgba(5,8,10,0.55)';
+      ctx.fillRect(0, H * 0.35, W, H * 0.24);
+      ctx.textAlign = 'center';
+      ctx.font = '800 40px "Roboto Condensed", sans-serif';
+      ctx.fillStyle = this.endText.startsWith('BLUE') ? '#4fb3ff' : this.endText.startsWith('RED') ? '#ff3b4e' : '#ffb020';
+      ctx.fillText(this.endText, W / 2, H * 0.47);
+    }
   }
 
   private topAction(id: string) {
@@ -404,7 +532,9 @@ export class Hud {
   showEnd(outcome: string) {
     this.closeModal();
     this.closeWheel();
-    this.endText = outcome === 'victory' ? 'VICTORY' : outcome === 'defeat' ? 'DEFEAT' : outcome === 'draw' ? 'STALEMATE' : '';
+    this.endText = this.game.spectator
+      ? (outcome === 'victory' ? 'BLUE FORCE WINS' : outcome === 'defeat' ? 'RED FORCE WINS' : outcome === 'draw' ? 'STALEMATE' : '')
+      : outcome === 'victory' ? 'VICTORY' : outcome === 'defeat' ? 'DEFEAT' : outcome === 'draw' ? 'STALEMATE' : '';
   }
 
   private showModal(content: HTMLElement, dim: boolean) {
@@ -476,11 +606,16 @@ export class Hud {
     ctx.clearRect(0, 0, W, H);
     const g = this.game;
     const p = g.player;
-    if (!p) return;
+    if (!p) {
+      if (g.spectator) this.drawSpectator(ctx, W, H, dt);
+      return;
+    }
     if (Math.floor(this.time * 8) !== Math.floor((this.time - dt) * 8)) this.refreshLabels();
     const sat = 8;
     ctx.font = '600 12px "Roboto Condensed", "Arial Narrow", sans-serif';
     ctx.textBaseline = 'middle';
+    this.root.classList.toggle('killcam', !!g.killCam);
+    if (g.killCam) { this.drawKillCam(ctx, W, H); return; }
     if (g.rig.mode === 'scope' && p.alive && !g.fpv) this.drawScope(ctx, W, H);
     this.drawMarkers(ctx, W, H);
     this.drawDesignation(ctx);
@@ -659,6 +794,23 @@ export class Hud {
         }
       }
     }
+    // installations: always known (fixed sites), labelled out to 8 km
+    for (const st of g.world.structures.list) {
+      const d = st.pos.distanceTo(cam);
+      if (d > 8000) continue;
+      _u.copy(st.pos);
+      _u.y += st.h + 4;
+      if (!this.project(_u, pt) || pt.x < -20 || pt.x > W + 20 || pt.y < -20 || pt.y > H + 20) continue;
+      const enemy = st.team !== p.team;
+      const col = !st.alive ? 'rgba(170,180,186,0.7)' : enemy ? '#ff3b4e' : '#4fb3ff';
+      this.structureIcon(ctx, st.kind, pt.x, pt.y, 7, col, st.alive);
+      if (d < 6000 && (st.alive || enemy)) {
+        ctx.textAlign = 'center';
+        ctx.font = '600 10px "Roboto Condensed", sans-serif';
+        ctx.fillStyle = col;
+        ctx.fillText(`${st.kind === 'radar' ? 'RADAR' : 'FUEL'} ${st.alive ? (d < 1000 ? Math.round(d) + 'm' : (d / 1000).toFixed(1) + 'km') : 'DESTROYED'}`, pt.x, pt.y - 12);
+      }
+    }
     // incoming missiles aimed at the player (and lockable missiles for naval SAM)
     for (let i = 0; i < g.world.missiles.count; i++) {
       const m = g.world.missiles.items[i];
@@ -674,6 +826,49 @@ export class Hud {
       ctx.stroke();
       this.markers.push({ u: m, x: pt.x, y: pt.y });
     }
+  }
+
+  /** Letterbox and caption over the slow-motion kill cam. */
+  private drawKillCam(ctx: CanvasRenderingContext2D, W: number, H: number) {
+    const k = this.game.killCam!;
+    const ein = Math.min(1, k.t / 0.35), eout = Math.min(1, (k.dur - k.t) / 0.35);
+    const e = Math.max(0, Math.min(ein, eout));
+    const bar = H * 0.11 * e;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, bar);
+    ctx.fillRect(0, H - bar, W, bar);
+    ctx.globalAlpha = e;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffb020';
+    ctx.font = '800 20px "Roboto Condensed", sans-serif';
+    ctx.fillText(k.title, W / 2, H - bar - 34);
+    ctx.fillStyle = '#dfe8ee';
+    ctx.font = '600 13px "Roboto Condensed", sans-serif';
+    ctx.fillText(k.sub, W / 2, H - bar - 14);
+    ctx.font = '600 10px "Roboto Condensed", sans-serif';
+    ctx.fillStyle = 'rgba(223,232,238,0.6)';
+    ctx.textAlign = 'left';
+    ctx.fillText(this.game.spectator ? 'SLOW MOTION ×0.2' : 'SLOW MOTION ×0.2 · FIRE TO SKIP', 16, H - bar / 2);
+    ctx.globalAlpha = 1;
+  }
+
+  /** Radar mast with a sweep arc, or a fuel tank; struck through when destroyed. */
+  private structureIcon(ctx: CanvasRenderingContext2D, kind: 'radar' | 'fueltank', x: number, y: number, s: number, col: string, alive: boolean) {
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    if (kind === 'radar') {
+      ctx.moveTo(x - s * 0.6, y + s); ctx.lineTo(x, y - s * 0.3); ctx.lineTo(x + s * 0.6, y + s);
+      ctx.moveTo(x - s * 0.3, y + s * 0.35); ctx.lineTo(x + s * 0.3, y + s * 0.35);
+      ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y - s * 0.3, s * 0.8, -Math.PI * 0.85, -Math.PI * 0.15); ctx.stroke();
+    } else {
+      ctx.rect(x - s * 0.8, y - s * 0.5, s * 1.6, s * 1.3);
+      ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(x, y - s * 0.5, s * 0.8, s * 0.3, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (!alive) { ctx.beginPath(); ctx.moveTo(x - s, y - s); ctx.lineTo(x + s, y + s); ctx.moveTo(x + s, y - s); ctx.lineTo(x - s, y + s); ctx.stroke(); }
   }
 
   private drawFlightHud(ctx: CanvasRenderingContext2D, W: number, H: number, p: Unit) {
@@ -846,6 +1041,10 @@ export class Hud {
       ctx.fillStyle = pt.owner === 0 ? '#4fb3ff' : pt.owner === 1 ? '#ff3b4e' : '#aab';
       ctx.font = '700 9px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText(pt.id, sx, sy);
+    }
+    for (const st of g.world.structures.list) {
+      const [sx, sy] = rot(st.pos.x - p.pos.x, st.pos.z - p.pos.z);
+      this.structureIcon(ctx, st.kind, sx, sy, 3.5, !st.alive ? 'rgba(170,180,186,0.6)' : st.team !== p.team ? '#ff3b4e' : '#4fb3ff', st.alive);
     }
     for (const u of g.world.units) {
       if (!u.alive || u === p) continue;
@@ -1049,6 +1248,10 @@ export class Hud {
     const sup = g.world.support;
     const x = W - 14 - this.sarPx;
     let y = 74;
+    ctx.save();
+    // readable over bright snow / sand skies
+    ctx.shadowColor = 'rgba(0,0,0,0.85)';
+    ctx.shadowBlur = 3;
     ctx.textAlign = 'right';
     ctx.font = '700 13px "Roboto Mono", monospace';
     const ready = CALL_INS.some((c) => sup.canCall(0, c.id));
@@ -1067,6 +1270,14 @@ export class Hud {
     const ours = sup.shells.filter((s) => s.team === 0);
     if (ours.length) line(`ARTY ${ours.length} RDS · ${gridRef(w, ours[0].impact.x, ours[0].impact.z)}`, '#4fb3ff');
     if (g.player?.ecmOn) line('ECM RADIATING', '#ffb020');
+    // weather: shown once it starts to bite, with the optical visibility the sights now get
+    const wx = w.weather;
+    if (wx.cur.optics < 0.97) {
+      const clearing = wx.blend < 1 && wx.to === 'clear';
+      line(`${clearing ? 'CLEARING' : wx.cur.label} · VIS ${(wx.visibility() / 1000).toFixed(1)} km`, '#c9dbe8');
+      line(`WIND ${Math.round(wx.cur.wind)} m/s${wx.cur.thermal < 0.9 ? ` · IR ${Math.round(wx.cur.thermal * 100)}%` : ''}`, '#c9dbe8');
+    }
+    ctx.restore();
   }
 
   /** Box on the target an airstrike is lased onto. */
@@ -1336,14 +1547,28 @@ export class Hud {
       ctx.fillStyle = ctx.strokeStyle; ctx.textAlign = 'center'; ctx.font = '700 11px sans-serif';
       ctx.fillText(`${pt.id} ${pt.name}`, sx, sy - 14);
     }
-    const p = g.player!;
+    const p = g.player;
+    const myTeam = p?.team ?? 0;
+    const focus = g.spectator?.focus ?? p;
+    // installations; radar coverage rings for the sites still up
+    for (const st of g.world.structures.list) {
+      const [sx, sy] = toS(st.pos.x, st.pos.z);
+      const col = !st.alive ? 'rgba(170,180,186,0.7)' : st.team !== myTeam ? '#ff3b4e' : '#4fb3ff';
+      this.structureIcon(ctx, st.kind, sx, sy, 5, col, st.alive);
+      if (st.kind === 'radar' && st.alive) {
+        ctx.strokeStyle = st.team !== myTeam ? 'rgba(255,59,78,0.18)' : 'rgba(79,179,255,0.18)';
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.arc(sx, sy, (RADAR_GROUND_RANGE / (half * 2)) * S, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
     for (const u of g.world.units) {
       if (!u.alive) continue;
-      const enemy = u.team !== p.team;
+      const enemy = u.team !== myTeam;
       if (enemy && !g.spotted.has(u) && !g.visible.has(u)) continue;
       const [sx, sy] = toS(u.pos.x, u.pos.z);
-      ctx.fillStyle = u === p ? '#fff' : enemy ? '#ff3b4e' : Object.values(g.group).includes(u) ? '#38f27a' : '#4fb3ff';
-      const s = u === p ? 4 : 2.5;
+      ctx.fillStyle = u === focus ? '#fff' : enemy ? '#ff3b4e' : Object.values(g.group).includes(u) ? '#38f27a' : '#4fb3ff';
+      const s = u === focus ? 4 : 2.5;
       ctx.beginPath();
       if (u.domain === 'air') { ctx.moveTo(sx, sy - s); ctx.lineTo(sx - s, sy + s); ctx.lineTo(sx + s, sy + s); }
       else if (u.domain === 'naval') ctx.rect(sx - s * 1.4, sy - s * 0.7, s * 2.8, s * 1.4);

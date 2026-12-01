@@ -2,6 +2,7 @@ import type { App } from '../game/App';
 import { defaultCamo } from '../game/App';
 import { VEHICLES, VEHICLE_BY_ID, byBranch, type VehicleDef } from '../data/vehicles';
 import { MAPS, MAP_BY_ID, type TimeOfDay } from '../data/maps';
+import { CLIMATE, WEATHER, type WeatherKind } from '../sim/world/Weather';
 import { SHELLS, WEAPONS, shellPenAt, type Domain, type ShellDef } from '../data/weapons';
 import { MISSIONS, type MissionDef } from '../sim/missions/missions';
 import { CAMOS, BRANCH_CAMOS } from '../render/models';
@@ -55,6 +56,7 @@ export function mainMenu(app: App): HTMLElement {
         item('Campaign', `${Object.values(d.campaign).filter((c) => c.stars > 0).length}/${MISSIONS.length} missions`, '', () => app.setScreen(campaignScreen(app))),
         item('Skirmish', 'Custom battle', '', () => app.setScreen(battleSetup(app, 'skirmish'))),
         item('Firing Range', 'Practice targets', 'alt', () => app.setScreen(battleSetup(app, 'range'))),
+        item('Spectate', 'AI vs AI · cinematic cams', 'alt', () => app.setScreen(battleSetup(app, 'spectate'))),
         item('Hangar', 'Vehicles · X-ray', 'alt', () => app.setScreen(hangar(app, 'ground'), true, 0.22)),
         item('Career', `${d.career.medals.length}/${MEDALS.length} medals`, 'warn', () => app.setScreen(careerScreen(app))),
         item('Settings', 'Controls · graphics', 'warn', () => app.setScreen(settingsScreen(app)))),
@@ -83,12 +85,12 @@ export function battleSetup(app: App, mode: BattleMode): HTMLElement {
   const d = app.save.data;
   const q = d.settings.quality;
   const st = {
-    map: 'hormuz', tod: 'noon' as TimeOfDay, scale: Math.min(28, MAX_SCALE[q]), skill: 'veteran' as Skill,
+    map: 'hormuz', tod: 'noon' as TimeOfDay, weather: 'dynamic' as WeatherKind | 'dynamic', scale: Math.min(28, MAX_SCALE[q]), skill: 'veteran' as Skill,
     domains: new Set<Domain>(mode === 'skirmish' ? ['ground', 'air'] : DOMAINS),
     group: { ...d.selected } as Record<Domain, string>, start: 'ground' as Domain,
   };
   const body = h('div', { class: 'col grow scroll', style: 'margin-top:10px' });
-  const title = mode === 'ops' ? 'COMBINED ARMS OPS' : mode === 'skirmish' ? 'SKIRMISH' : 'FIRING RANGE';
+  const title = mode === 'ops' ? 'COMBINED ARMS OPS' : mode === 'skirmish' ? 'SKIRMISH' : mode === 'spectate' ? 'SPECTATE · AI VS AI' : 'FIRING RANGE';
   const render = () => {
     body.replaceChildren();
     const map = MAP_BY_ID[st.map];
@@ -101,10 +103,13 @@ export function battleSetup(app: App, mode: BattleMode): HTMLElement {
     );
     if (mode !== 'range') {
       body.append(
-        h('div', { class: 'setrow' }, h('span', { class: 'label' }, 'Time & weather'), seg(TODS, st.tod, (v) => { st.tod = v; })),
+        h('div', { class: 'setrow' }, h('span', { class: 'label' }, 'Time of day'), seg(TODS, st.tod, (v) => { st.tod = v; })),
+        h('div', { class: 'setrow' }, h('span', { class: 'label' }, 'Weather'), seg([{ v: 'dynamic' as WeatherKind | 'dynamic', label: 'Dynamic' },
+          ...CLIMATE[map.kind].map((k) => ({ v: k as WeatherKind | 'dynamic', label: WEATHER[k].label.replace('TROPICAL ', '').toLowerCase().replace(/^./, (c) => c.toUpperCase()) }))],
+        CLIMATE[map.kind].includes(st.weather as WeatherKind) ? st.weather : 'dynamic', (v) => { st.weather = v; })),
         h('div', { class: 'setrow' }, h('span', { class: 'label' }, 'Battle scale'),
           seg([{ v: 16, label: 'Small 16' }, { v: 28, label: 'Standard 28' }, { v: 40, label: 'Massive 40' }].filter((o) => o.v <= MAX_SCALE[q] || o.v === 16).map((o) => ({ v: Math.min(o.v, MAX_SCALE[q]), label: o.label })), st.scale, (v) => { st.scale = v; })),
-        h('div', { class: 'setrow' }, h('span', { class: 'label' }, 'Enemy skill'), seg([{ v: 'recruit', label: 'Recruit' }, { v: 'veteran', label: 'Veteran' }, { v: 'ace', label: 'Ace' }], st.skill, (v) => { st.skill = v as Skill; })),
+        h('div', { class: 'setrow' }, h('span', { class: 'label' }, mode === 'spectate' ? 'AI skill' : 'Enemy skill'), seg([{ v: 'recruit', label: 'Recruit' }, { v: 'veteran', label: 'Veteran' }, { v: 'ace', label: 'Ace' }], st.skill, (v) => { st.skill = v as Skill; })),
       );
     }
     if (mode === 'skirmish') {
@@ -114,6 +119,11 @@ export function battleSetup(app: App, mode: BattleMode): HTMLElement {
           if (!st.domains.has(st.start)) st.start = [...st.domains][0];
           render();
         } } }, dm.toUpperCase())))));
+    }
+    if (mode === 'spectate') {
+      body.append(h('small', { class: 'muted', style: 'margin-top:6px' },
+        'Both sides are AI. Track, cockpit, missile, deck and free cameras; the auto director follows the action. Drag to look around, use the stick to fly the free camera.'));
+      return;
     }
     // strike group
     const doms = DOMAINS.filter((dm) => (mode === 'skirmish' || mode === 'range' ? st.domains.has(dm) || mode === 'range' : true) && (dm !== 'naval' || map.hasSea));
@@ -130,21 +140,22 @@ export function battleSetup(app: App, mode: BattleMode): HTMLElement {
   };
   render();
   const deploy = () => {
-    const doms = mode === 'ops' || mode === 'range' ? DOMAINS : [...st.domains];
+    const doms = mode === 'ops' || mode === 'range' || mode === 'spectate' ? DOMAINS : [...st.domains];
     const map = MAP_BY_ID[st.map];
     const domains = doms.filter((dm) => dm !== 'naval' || map.hasSea);
     const group: Partial<Record<Domain, string>> = {};
-    for (const dm of domains) group[dm] = st.group[dm];
+    if (mode !== 'spectate') for (const dm of domains) group[dm] = st.group[dm];
     const setup: BattleSetup = {
       mode, map: st.map, tod: mode === 'range' ? 'noon' : st.tod, seed: (Date.now() % 100000) + 1, group, start: domains.includes(st.start) ? st.start : domains[0],
       scale: st.scale, skill: st.skill, domains, reserve: [Math.round(st.scale * 0.6), Math.round(st.scale * 0.6)], timeLimit: mode === 'range' ? 0 : 1200,
+      weather: CLIMATE[MAP_BY_ID[st.map].kind].includes(st.weather as WeatherKind) ? st.weather : 'dynamic',
     };
     app.startBattle(setup);
   };
   return h('div', { class: 'screen solid' },
     topbar(app, title, () => app.showMenu()),
     body,
-    h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:8px' }, h('button', { class: 'big-cta', on: { click: deploy } }, 'Deploy')));
+    h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:8px' }, h('button', { class: 'big-cta', on: { click: deploy } }, mode === 'spectate' ? 'Watch' : 'Deploy')));
 }
 
 function nextOwned(app: App, dm: Domain, cur: string) {
@@ -339,7 +350,7 @@ export function settingsScreen(app: App): HTMLElement {
         h('div', { class: 'setrow' }, h('span', { class: 'label' }, 'Quality'), seg([{ v: 'low', label: 'Low' }, { v: 'medium', label: 'Medium' }, { v: 'high', label: 'High' }, { v: 'ultra', label: 'Ultra' }], s.quality, (v) => { s.quality = v as QualityName; save(); app.applyQuality(); })),
         h('small', { class: 'muted' }, 'Low 0.75× · Medium 1.0× · High 1.25× + shadows · Ultra 1.5× + 40 units. Resolution adapts to hold 60 FPS.'),
         toggleRow('FPS / draw-call counter', s.fps, (v) => { s.fps = v; save(); }),
-        toggleRow('Cinematic camera shake', s.cinematic, (v) => { s.cinematic = v; save(); })),
+        toggleRow('Cinematic kill cam and camera shake', s.cinematic, (v) => { s.cinematic = v; save(); })),
       section('Controls',
         rangeRow('Aim sensitivity', 0.3, 2.5, 0.05, s.sensitivity, (v) => v.toFixed(2), (v) => { s.sensitivity = v; save(); }),
         toggleRow('Invert vertical aim', s.invertY, (v) => { s.invertY = v; save(); }),
@@ -419,7 +430,7 @@ export function debriefScreen(app: App, r: BattleResult, a: Applied): HTMLElemen
         h('div', { class: 'label' }, 'Combat record'),
         kv('Ground kills', String(r.kills.ground)), kv('Aircraft downed', String(r.kills.air)), kv('Ships sunk', String(r.kills.naval)),
         kv('Deaths', String(r.deaths)), kv('Longest kill', `${(r.longestKill / 1000).toFixed(2)} km`), kv('Intercepts / APS', `${r.intercepts} / ${r.apsSaves}`),
-        kv('Captures', String(r.captures)), kv('Hot-swaps', String(r.swaps)), kv('Battle time', fmtTime(r.time)),
+        kv('Captures', String(r.captures)), kv('Installations', String(r.structures ?? 0)), kv('Hot-swaps', String(r.swaps)), kv('Battle time', fmtTime(r.time)),
         r.setup.mission ? h('div', { class: 'stars big' }, '★'.repeat(r.stars) + '☆'.repeat(3 - r.stars)) : null),
       h('div', { class: 'panel col', style: 'flex:0 1 280px' },
         h('div', { class: 'label' }, 'Rewards'),

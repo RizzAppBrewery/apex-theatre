@@ -64,6 +64,8 @@ export class SupportOps {
   readonly fpvs: Missile[] = [];
   /** enemy AI call-ins (off in practice modes) */
   aiEnabled = true;
+  /** sides whose call-ins the AI runs (the player's side too when spectating) */
+  aiTeams: Team[] = [1];
   private aiTimer = 20;
   private bound = false;
 
@@ -76,13 +78,17 @@ export class SupportOps {
     const b = this.world.bus;
     b.on('kill', ({ victim, killer }) => {
       if (!killer || killer.team === victim.team) return;
-      if (killer.team === 0 && !killer.isPlayer) return; // the player's score is personal
+      if (killer.team === 0 && !killer.isPlayer && !this.aiTeams.includes(0)) return; // the player's score is personal
       this.score[killer.team] += killer.team === 0 ? 40 + Math.round(victim.def.cost / 100) : 35;
     });
     b.on('report', (r) => {
       if (r.attacker?.isPlayer && r.unit.team !== r.attacker.team && (r.result === 'pen' || r.result === 'blast')) this.score[0] += 10;
     });
     b.on('capture', ({ team }) => { this.score[team] += team === 0 ? 60 : 50; });
+    b.on('structure', ({ s, by }) => {
+      if (!by || by.team === s.team || (by.team === 0 && !by.isPlayer)) return;
+      this.score[by.team] += s.kind === 'radar' ? 120 : 70;
+    });
   }
 
   ready(team: Team, id: CallInId) { return this.world.time >= this.readyAt[team][id]; }
@@ -221,7 +227,7 @@ export class SupportOps {
     for (let i = this.strikes.length - 1; i >= 0; i--) if (!this.stepStrike(this.strikes[i], dt)) this.strikes.splice(i, 1);
     if (this.aiEnabled) {
       this.aiTimer -= dt;
-      if (this.aiTimer <= 0) { this.aiTimer = 6; this.stepEnemyAi(); }
+      if (this.aiTimer <= 0) { this.aiTimer = 6; for (const t of this.aiTeams) this.stepEnemyAi(t); }
     }
   }
 
@@ -296,9 +302,9 @@ export class SupportOps {
   }
 
   /** Enemy commander: barrages a spotted cluster and calls sweeps when it can afford them. */
-  private stepEnemyAi() {
+  private stepEnemyAi(team: Team) {
     const w = this.world;
-    const team: Team = 1;
+    const foe: Team = team === 0 ? 1 : 0;
     if (this.canCall(team, 'awacs') && this.score[team] > 400) { this.awacs(team); return; }
     if (!this.canCall(team, 'barrage')) return;
     let best: Unit | null = null, bestN = 0;
@@ -309,11 +315,19 @@ export class SupportOps {
       if (u.isPlayer) n += 0.5;
       if (n > bestN) { bestN = n; best = u; }
     }
-    if (!best) return;
+    // with no worthwhile cluster in sight, shell the opposing fuel depot (its position is no secret)
+    let depot: Vector3 | null = null;
+    if (bestN < 2 && w.rng.chance(0.35)) {
+      const tank = w.structures.depotTanks(foe).find((t) => t.alive);
+      if (tank) depot = tank.pos;
+    }
+    if (!best && !depot) return;
     let owner: Unit | null = null;
     for (const u of w.units) if (u.alive && u.team === team && u.domain === 'ground') { owner = u; break; }
     if (!owner) return;
     // lead a moving target by the shell's flight time, with a battery's dispersion
+    if (depot) { this.barrage(owner, depot.x + w.rng.range(-15, 15), depot.z + w.rng.range(-15, 15)); return; }
+    if (!best) return;
     const lead = 9;
     this.barrage(owner, best.pos.x + clamp(best.vel.x * lead, -120, 120) + w.rng.range(-40, 40), best.pos.z + clamp(best.vel.z * lead, -120, 120) + w.rng.range(-40, 40));
   }

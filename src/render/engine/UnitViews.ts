@@ -122,11 +122,11 @@ export class UnitViews {
     this.flameMat.uniforms.uThermal.value = on ? 1 : 0;
   }
 
-  private instFor(u: Unit) {
-    const key = `${u.def.id}:${u.camo}`;
+  private instFor(def: Unit['def'], camo: number) {
+    const key = `${def.id}:${camo}`;
     let im = this.inst.get(key);
     if (!im) {
-      const asset = getModel(u.def, u.camo);
+      const asset = getModel(def, camo);
       im = new THREE.InstancedMesh(asset.merged, this.matFor(), 64);
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       im.setColorAt(0, this._c.setRGB(1, 1, 1));
@@ -140,6 +140,18 @@ export class UnitViews {
 
   get(u: Unit) { return this.views.get(u.id); }
 
+  /** Add one LOD instance at the scratch pose (_p, _q), tinted k (1 = clean, ~0.16 = burnt out). */
+  private pushInstance(def: Unit['def'], camo: number, k: number) {
+    const im = this.instFor(def, camo);
+    const key = `${def.id}:${camo}`;
+    const i = this.instCount.get(key) ?? 0;
+    if (i >= 64) return;
+    this._m.compose(this._p, this._q, this._s);
+    im.setMatrixAt(i, this._m);
+    im.setColorAt(i, this._c.setRGB(k, k, k));
+    this.instCount.set(key, i + 1);
+  }
+
   sync(world: World, alpha: number, cam: THREE.Vector3, player: Unit | null) {
     for (const k of this.inst.keys()) this.instCount.set(k, 0);
     const alive = new Set<number>();
@@ -148,7 +160,7 @@ export class UnitViews {
       alive.add(u.id);
       this._p.lerpVectors(u.prevPos, u.pos, alpha);
       this._q.slerpQuaternions(u.prevQuat, u.quat, alpha);
-      const sinkY = u.domain === 'ground' && !u.alive ? -Math.min(0.6, (world.time - u.deathTime) * 0.02) : 0;
+      const sinkY = u.domain === 'ground' && !u.alive ? -Math.min(0.3, (world.time - u.deathTime) * 0.02) : 0;
       this._p.y += sinkY;
       const d = this._p.distanceTo(cam);
       const near = d < NEAR_DIST || u === player || (u.domain === 'naval' && d < 2200);
@@ -194,17 +206,15 @@ export class UnitViews {
         this.drawnNear++;
       } else {
         if (v) v.root.visible = false;
-        const im = this.instFor(u);
-        const key = `${u.def.id}:${u.camo}`;
-        const i = this.instCount.get(key) ?? 0;
-        if (i < 64) {
-          this._m.compose(this._p, this._q, this._s);
-          im.setMatrixAt(i, this._m);
-          const k = u.alive ? 1 : 0.18;
-          im.setColorAt(i, this._c.setRGB(k, k, k));
-          this.instCount.set(key, i + 1);
-        }
+        this.pushInstance(u.def, u.camo, u.alive ? 1 : 0.18);
       }
+    }
+    // settled wrecks (their units have left the list): charred hulks, one instanced draw per vehicle type
+    for (const wk of world.wrecks.list) {
+      if (!wk.solid) continue;
+      this._p.copy(wk.pos);
+      this._q.copy(wk.quat);
+      this.pushInstance(wk.def, wk.camo, 0.16);
     }
     for (const [key, im] of this.inst) {
       im.count = this.instCount.get(key) ?? 0;

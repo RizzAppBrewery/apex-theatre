@@ -22,7 +22,25 @@ export const SEA_STATES: Record<string, Wave[]> = {
 const G = 9.81;
 
 export class WaveField {
-  constructor(public waves: Wave[]) {}
+  waves: Wave[];
+  private base: Wave[];
+  /** current amplitude multiplier over the base swell (weather) */
+  sea = 1;
+  constructor(waves: Wave[]) {
+    // own copies: the weather scales amplitudes in place and must not touch the shared presets
+    this.base = waves.map((w) => ({ ...w }));
+    this.waves = waves.map((w) => ({ ...w }));
+  }
+
+  /** Scale the swell (1 = base sea state). Wavelengths and directions stay put so the surface never jumps. */
+  setSea(mul: number) {
+    if (Math.abs(mul - this.sea) < 1e-3) return;
+    this.sea = mul;
+    for (let i = 0; i < this.waves.length; i++) {
+      this.waves[i].amp = this.base[i].amp * mul;
+      this.waves[i].steep = Math.min(0.6, this.base[i].steep * (0.85 + 0.15 * mul));
+    }
+  }
 
   /** Gerstner displacement at undisplaced grid point (x,z). */
   displace(x: number, z: number, t: number, out: { x: number; y: number; z: number }) {

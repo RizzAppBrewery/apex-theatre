@@ -5,6 +5,9 @@ import { TerrainView } from './TerrainView';
 import { Ocean } from './Ocean';
 import { UnitViews } from './UnitViews';
 import { Effects } from '../vfx/Effects';
+import { WeatherView } from './WeatherView';
+import { StructureViews } from './StructureViews';
+import { MissileViews } from './MissileViews';
 import { makeThermalMaterial, makeFlirPost } from '../shaders/thermal';
 import type { Unit } from '../../sim/world/Unit';
 
@@ -76,6 +79,9 @@ export class BattleScene {
   sensor: SensorMode = 'day';
   flirTint = new THREE.Color(0xffffff);
   private envRT: THREE.WebGLRenderTarget | null = null;
+  readonly weather: WeatherView;
+  readonly structures: StructureViews;
+  readonly missiles: MissileViews;
 
   constructor(readonly gfx: GfxCore, readonly world: World) {
     const q = QUALITY[gfx.quality];
@@ -132,6 +138,24 @@ export class BattleScene {
     }
     this.thermalMat.uniforms.uFogDensity.value = this.atm.fogDensity;
     this.thermalTerrain.uniforms.uFogDensity.value = this.atm.fogDensity;
+    this.weather = new WeatherView(world, this.atm, this.scene, this.sun, this.hemi, this.sky, q.level);
+    this.scene.add(this.weather.group);
+    this.structures = new StructureViews(world, this.vehicleMat, q.shadows > 0);
+    this.scene.add(this.structures.group);
+    this.missiles = new MissileViews(this.vehicleMat);
+    this.scene.add(this.missiles.mesh);
+  }
+
+  /** Push the live (weather-blended) fog into every custom shader that does its own fog. */
+  private syncFog() {
+    const d = this.atm.fogDensity;
+    for (const l of [this.fx.smoke, this.fx.glow]) {
+      l.material.uniforms.uFogColor.value.copy(this.atm.fogColor);
+      l.material.uniforms.uFogDensity.value = d;
+    }
+    this.thermalMat.uniforms.uFogDensity.value = d;
+    this.thermalTerrain.uniforms.uFogDensity.value = d;
+    if (this.ocean) this.ocean.material.uniforms.uFogDensity.value = d;
   }
 
   setSensor(mode: SensorMode, tint = 0xffffff) {
@@ -139,6 +163,8 @@ export class BattleScene {
     const on = mode !== 'day';
     this.flirTint.setHex(tint);
     this.units.setThermal(on);
+    this.structures.setMaterial(on ? this.thermalMat : this.vehicleMat);
+    this.missiles.setMaterial(on ? this.thermalMat : this.vehicleMat);
     this.fx.setThermal(on);
     const terrainMat = on ? this.thermalTerrain : this.terrain.material;
     this.terrain.mesh.material = terrainMat;
@@ -157,8 +183,12 @@ export class BattleScene {
     const cam = this.camera;
     this.sky.position.copy(cam.position);
     (this.sky.material as THREE.ShaderMaterial).uniforms.uTime.value = this.world.time;
-    this.ocean?.update(this.world.time, cam.position);
+    this.weather.update(cam.position, this.sensor !== 'day', r);
+    this.syncFog();
+    this.ocean?.update(this.world.time, cam.position, this.world.slicks);
     this.units.sync(this.world, alpha, cam.position, player);
+    this.structures.update();
+    this.missiles.update(this.world);
     this.fx.focus.copy(player?.pos ?? cam.position);
     this.fx.update(dt * timeScale);
     // shadow frustum follows the camera focus
@@ -195,6 +225,9 @@ export class BattleScene {
 
   dispose() {
     this.fx.dispose();
+    this.weather.dispose();
+    this.structures.dispose();
+    this.missiles.dispose();
     this.units.clear();
     this.rt?.dispose();
     this.envRT?.dispose();

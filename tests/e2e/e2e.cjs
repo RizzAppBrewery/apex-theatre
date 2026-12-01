@@ -484,6 +484,95 @@ async function overlaps(page) {
     await page.close();
   }
 
+  // ---------------------------------------------------------------- 5d. living battlefield: weather, installations, wrecks, kill cam
+  {
+    const page = await newPage(915, 412);
+    await startBattle(page, 'Combined Arms Ops');
+    // a squall rolls in: rain on screen, sight range and sea state follow
+    const wx = await page.evaluate(() => {
+      const g = __apex.game, w = g.world;
+      const amp0 = w.waves.waves[0].amp;
+      w.weather.dynamic = false;
+      w.weather.set('squall', 0);
+      g.advance(0.5);
+      return { label: w.weather.cur.label, vis: w.weather.visibility(), sea: w.waves.waves[0].amp / amp0 };
+    });
+    await page.waitForTimeout(600);
+    wx.rain = await page.evaluate(() => __apex.game.scene.weather.group.children[0].visible);
+    await page.screenshot({ path: `${OUT}/e2e-squall.png` });
+    ok('weather: a squall brings rain, 3.6 km visibility and a 2.4x sea', wx.label === 'TROPICAL SQUALL' && wx.rain && wx.vis < 4000 && Math.abs(wx.sea - 2.4) < 0.05, JSON.stringify(wx));
+    await page.evaluate(() => { __apex.game.world.weather.set('clear', 0); __apex.game.advance(0.2); });
+    // installations on the field; the enemy depot goes up in a chain from one bomb
+    const dep = await page.evaluate(() => {
+      const g = __apex.game, w = g.world;
+      const tanks = w.structures.depotTanks(1);
+      const t0 = g.director.tickets[1];
+      w.explode(tanks[0].pos.clone().setY(tanks[0].pos.y + 11), 90, g.player, 'e2e', false);
+      g.advance(6);
+      return { n: w.structures.list.length, dead: tanks.filter((t) => !t.alive).length, dt: t0 - g.director.tickets[1], mine: g.stats.structures };
+    });
+    ok('installations: radar + 3 fuel tanks per side; one bomb chains the depot, drains tickets and is credited', dep.n === 8 && dep.dead === 3 && dep.dt >= 18 && dep.mine === 3, JSON.stringify(dep));
+    // a knocked-out tank becomes a wreck
+    const wr = await page.evaluate(() => {
+      const g = __apex.game, w = g.world;
+      const foe = w.units.find((u) => u.alive && u.team === 1 && u.domain === 'ground');
+      foe.alive = false;
+      w.onKill(foe, null, 'e2e');
+      return w.wrecks.list.some((k) => k.id === foe.id);
+    });
+    ok('wrecks: a destroyed tank is recorded as hard cover', wr);
+    // the player's long-range ship kill gets the slow-motion kill cam; FIRE skips it
+    const kc = await page.evaluate(() => {
+      const g = __apex.game, w = g.world, p = g.player;
+      const ship = w.units.filter((u) => u.alive && u.team === 1 && u.domain === 'naval').sort((a, b) => b.pos.distanceTo(p.pos) - a.pos.distanceTo(p.pos))[0];
+      ship.alive = false;
+      w.onKill(ship, p, 'e2e');
+      return { on: !!g.killCam, title: g.killCam && g.killCam.title, d: Math.round(ship.pos.distanceTo(p.pos)) };
+    });
+    await page.waitForTimeout(900);
+    const ts = await page.evaluate(() => __apex.game.loop.timeScale);
+    await page.screenshot({ path: `${OUT}/e2e-killcam.png` });
+    ok('kill cam: a > 2 km / flagship kill plays in slow motion', kc.on && ts < 0.5, `${JSON.stringify(kc)} timeScale ${ts.toFixed(2)}`);
+    await page.locator('#hud [data-id="fire"]').tap();
+    await page.waitForTimeout(300);
+    const kc2 = await page.evaluate(() => ({ on: !!__apex.game.killCam, ts: __apex.game.loop.timeScale }));
+    ok('kill cam: FIRE skips back to normal speed', !kc2.on && kc2.ts === 1, JSON.stringify(kc2));
+    await page.close();
+  }
+
+  // ---------------------------------------------------------------- 5e. spectator: AI vs AI with five cameras
+  {
+    const page = await newPage(844, 390);
+    await page.goto(BASE);
+    await page.waitForSelector('.menu-grid');
+    await page.getByText('Spectate', { exact: false }).first().click();
+    await page.getByText('Watch', { exact: true }).click();
+    await page.waitForFunction(() => window.__apex && window.__apex.game && window.__apex.game.spectator && window.__apex.game.spectator.focus, null, { timeout: 60000 });
+    await page.waitForTimeout(1500);
+    const s0 = await page.evaluate(() => ({ player: !!__apex.game.player, blue: __apex.game.world.units.filter((u) => u.alive && u.team === 0).length, red: __apex.game.world.units.filter((u) => u.alive && u.team === 1).length }));
+    ok('spectator: both sides are AI and no player vehicle is spawned', !s0.player && s0.blue > 4 && s0.red > 4, JSON.stringify(s0));
+    const seen = [];
+    for (let i = 0; i < 5; i++) {
+      const mode = await page.evaluate(() => __apex.game.spectator.mode);
+      seen.push(mode);
+      await page.waitForTimeout(700);
+      await page.screenshot({ path: `${OUT}/e2e-spectate-${mode}.png` });
+      await page.locator('#hud .hud-top-right [data-id="spec-cam"]').tap();
+    }
+    ok('spectator: CAM cycles track, cockpit, missile, deck and free', ['track', 'cockpit', 'missile', 'deck', 'free'].every((m) => seen.includes(m)), seen.join(' '));
+    const f0 = await page.evaluate(() => __apex.game.spectator.focus.id);
+    await page.locator('#hud .hud-top-right [data-id="spec-next"]').tap();
+    const f1 = await page.evaluate(() => ({ id: __apex.game.spectator.focus.id, auto: __apex.game.spectator.auto }));
+    ok('spectator: NEXT changes the unit and hands the camera to the viewer', f1.id !== f0 && !f1.auto, JSON.stringify(f1));
+    await page.locator('#hud .hud-top-right [data-id="spec-slow"]').tap();
+    await page.waitForTimeout(300);
+    const ts = await page.evaluate(() => __apex.game.loop.timeScale);
+    ok('spectator: slow motion runs the battle at quarter speed', Math.abs(ts - 0.25) < 1e-6, String(ts));
+    const ov = await overlaps(page);
+    ok('spectator: controls do not overlap at 844×390', ov.n >= 7 && !ov.bad.length && !ov.off.length && !ov.small.length, JSON.stringify(ov));
+    await page.close();
+  }
+
   // ---------------------------------------------------------------- 6. console / WebGL errors
   const webgl = errors.filter((e) => /WebGL|GL_|shader/i.test(e));
   ok('zero console errors', errors.length === 0, errors.slice(0, 5).join(' | '));

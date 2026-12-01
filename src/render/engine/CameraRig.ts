@@ -4,7 +4,7 @@ import type { Unit } from '../../sim/world/Unit';
 import type { World, Missile } from '../../sim/world/World';
 
 export type CamMode = 'chase' | 'scope' | 'orbit' | 'free' | 'track' | 'fpv';
-const _v = new THREE.Vector3(), _f = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
+const _v = new THREE.Vector3(), _e2 = new THREE.Vector3(), _f = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
 
 /**
  * Third-person / gunner-sight camera. The player's aim is a world-space yaw/pitch owned by the rig;
@@ -131,6 +131,79 @@ export class CameraRig {
     cam.lookAt(this.look);
     this.computeAimPoint(w, owner);
   }
+
+  /**
+   * Director's camera: slow orbit around a point (kill cam, spectator showcase). Keeps clear of the terrain and
+   * eases in from wherever the camera was.
+   */
+  updateCinematic(focus: THREE.Vector3, radius: number, angle: number, height: number, w: World, dt: number, fov = 50) {
+    const cam = this.cam;
+    this.fov = smooth(this.fov, fov, 4, dt);
+    if (Math.abs(cam.fov - this.fov) > 0.01) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
+    _v.set(focus.x + Math.sin(angle) * radius, focus.y + height, focus.z + Math.cos(angle) * radius);
+    const floor = w.terrain.surfaceAt(_v.x, _v.z) + 2;
+    if (_v.y < floor) _v.y = floor;
+    if (this.snap) { this.pos.copy(_v); this.snap = false; } else this.pos.lerp(_v, 1 - Math.exp(-5 * dt));
+    this.look.lerp(focus, this.snapLook ? 1 : 1 - Math.exp(-8 * dt));
+    this.snapLook = false;
+    this.bankLag = smooth(this.bankLag, 0, 4, dt);
+    cam.position.copy(this.pos);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(this.look);
+  }
+  private snapLook = false;
+
+  /** Chase a moving point along its direction of travel (missile cam). The camera rides rigidly behind it; only the
+   * direction is smoothed, so a 700 m/s missile stays in frame. */
+  updateFollow(target: THREE.Vector3, dir: THREE.Vector3, back: number, up: number, w: World, dt: number, fov = 60) {
+    const cam = this.cam;
+    this.fov = smooth(this.fov, fov, 6, dt);
+    if (Math.abs(cam.fov - this.fov) > 0.01) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
+    if (this.snap) { this.followDir.copy(dir); this.snap = false; }
+    else this.followDir.lerp(dir, 1 - Math.exp(-6 * dt)).normalize();
+    const fd = this.followDir;
+    this.pos.copy(target).addScaledVector(fd, -back);
+    this.pos.y += up;
+    const floor = w.terrain.surfaceAt(this.pos.x, this.pos.z) + 0.6;
+    if (this.pos.y < floor) this.pos.y = floor;
+    this.look.copy(target).addScaledVector(fd, 50);
+    this.yaw = Math.atan2(fd.x, fd.z);
+    this.pitch = Math.asin(clamp(fd.y, -1, 1));
+    cam.position.copy(this.pos);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(this.look);
+  }
+  private followDir = new THREE.Vector3(0, 0, 1);
+
+  /** Camera fixed to a point in a unit's frame looking at another (deck / bridge cam). Rides the ship's motion. */
+  updateMounted(u: Unit, offset: THREE.Vector3, lookAt: THREE.Vector3, _w: World, dt: number, fov = 60) {
+    const cam = this.cam;
+    this.fov = smooth(this.fov, fov, 6, dt);
+    if (Math.abs(cam.fov - this.fov) > 0.01) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
+    this.pos.copy(offset).applyQuaternion(u.quat).add(u.pos);
+    this.look.copy(lookAt).applyQuaternion(u.quat).add(u.pos);
+    cam.position.copy(this.pos);
+    // the horizon stays level-ish: only half the ship's roll reaches the camera
+    _v.set(0, 1, 0).applyQuaternion(u.quat).lerp(_e2.set(0, 1, 0), 0.5).normalize();
+    cam.up.copy(_v);
+    cam.lookAt(this.look);
+    this.snap = false;
+  }
+
+  /** Free-flying camera at `pos`, looking along the rig's yaw/pitch. */
+  updateFree(pos: THREE.Vector3, _w: World, dt: number, fov = 60) {
+    const cam = this.cam;
+    this.fov = smooth(this.fov, fov, 6, dt);
+    if (Math.abs(cam.fov - this.fov) > 0.01) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
+    this.pos.copy(pos);
+    cam.position.copy(pos);
+    cam.up.set(0, 1, 0);
+    this.look.copy(pos).addScaledVector(this.dir(_f), 100);
+    cam.lookAt(this.look);
+    this.snap = false;
+  }
+  /** Cut (no easing) on the next camera update. */
+  cut() { this.snap = true; this.snapLook = true; }
 
   private computeAimPoint(w: World, u: Unit) {
     const o = this.cam.position;

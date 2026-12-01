@@ -91,6 +91,8 @@ export function applyResult(save: SaveData, r: BattleResult): Applied {
   save.xp += r.xp;
   const practice = r.setup.mode === 'range' || r.setup.mode === 'bootcamp';
   if (r.setup.mode === 'bootcamp' && r.outcome === 'victory') save.tutorialDone = true;
+  // watching an AI battle earns nothing and leaves the service record untouched
+  if (r.setup.mode === 'spectate') return { newMedals: [], rankUp: null, challengesDone: [], bonusCredits: 0 };
   if (!practice) c.sorties++;
   if (r.outcome === 'victory') c.wins++;
   c.kills.ground += r.kills.ground;

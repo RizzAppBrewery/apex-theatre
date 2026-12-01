@@ -41,6 +41,19 @@ export function stepGround(u: Unit, dt: number, w: World) {
     const d = Math.hypot(dx, dz), min = (u.def.dims[2] + o.def.dims[2]) * 0.3;
     if (d > 0.01 && d < min) { u.pos.x += (dx / d) * (min - d) * 0.5; u.pos.z += (dz / d) * (min - d) * 0.5; u.speed *= 0.9; }
   }
+  // installations: drive round fuel tanks and radar masts
+  if (u.alive) for (const st of w.structures.list) {
+    const dx = u.pos.x - st.pos.x, dz = u.pos.z - st.pos.z;
+    const d = Math.hypot(dx, dz), min = st.r + u.def.dims[0] * 0.5 + (st.kind === 'radar' ? -1.5 : 0.5);
+    if (d > 0.01 && d < min) { u.pos.x += (dx / d) * (min - d); u.pos.z += (dz / d) * (min - d); u.speed *= 0.85; }
+  }
+  // settled wrecks are solid obstacles too
+  if (u.alive) for (const wk of w.wrecks.list) {
+    if (!wk.solid) continue;
+    const dx = u.pos.x - wk.pos.x, dz = u.pos.z - wk.pos.z;
+    const d = Math.hypot(dx, dz), min = (u.def.dims[2] * 0.3 + wk.hz * 0.6);
+    if (d > 0.01 && d < min) { u.pos.x += (dx / d) * (min - d); u.pos.z += (dz / d) * (min - d); u.speed *= 0.85; }
+  }
   u.pos.y = Math.max(T.heightAt(u.pos.x, u.pos.z), -1.4);
 
   // orientation from terrain normal (averaged over hull footprint)

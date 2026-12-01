@@ -45,6 +45,11 @@ export class BattleDirector {
       const t = victim.team;
       this.tickets[t] = Math.max(0, this.tickets[t] - 1);
     });
+    // installations: radar site and each fuel tank are worth a chunk of the reserve; no depot means a slow bleed
+    world.bus.on('structure', ({ s }) => {
+      this.tickets[s.team] = Math.max(0, this.tickets[s.team] - (s.kind === 'radar' ? 10 : 6));
+    });
+    world.bus.on('fuelBleed', ({ team }) => { this.tickets[team] = Math.max(0, this.tickets[team] - 1); });
   }
 
   private targetCounts(team: Team): Record<Domain, number> {

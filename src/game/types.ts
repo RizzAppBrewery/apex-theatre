@@ -1,11 +1,12 @@
 import type { Domain } from '../data/weapons';
 import type { TimeOfDay } from '../data/maps';
+import type { WeatherKind } from '../sim/world/Weather';
 import type { Skill } from '../sim/ai/AI';
 import type { MissionDef } from '../sim/missions/missions';
 import type { GfxCore } from '../render/engine/Renderer';
 import type { SaveSystem } from '../core/SaveSystem';
 
-export type BattleMode = 'ops' | 'campaign' | 'skirmish' | 'range' | 'conquest' | 'bootcamp';
+export type BattleMode = 'ops' | 'campaign' | 'skirmish' | 'range' | 'conquest' | 'bootcamp' | 'spectate';
 
 export interface BattleSetup {
   mode: BattleMode;
@@ -23,6 +24,8 @@ export interface BattleSetup {
   mix?: Partial<Record<Domain, number>>;
   enemyPool?: string[];
   mission?: MissionDef;
+  /** pinned weather front, or dynamic fronts (default) */
+  weather?: WeatherKind | 'dynamic';
   /** conquest sector id (Expansion phase 5) */
   sector?: string;
 }
@@ -42,6 +45,8 @@ export interface BattleResult {
   apsSaves: number;
   captures: number;
   shipsSunk: number;
+  /** radar sites and fuel tanks the player destroyed */
+  structures: number;
   aircraftDowned: number;
   vehiclesUsed: string[];
   swaps: number;

@@ -8,6 +8,9 @@ import type { VehicleDef } from '../../data/vehicles';
 import { Terrain } from './Terrain';
 import { Unit, type Team, type Trackable, type WeaponState } from './Unit';
 import { SpatialGrid } from './SpatialGrid';
+import { WreckField } from './Wrecks';
+import { StructureField, RADAR_AIR_RANGE, RADAR_GROUND_RANGE, type Structure, type StructureEvent } from './Structures';
+import { Weather } from './Weather';
 import { WaveField, SEA_STATES } from '../vehicles/naval/waves';
 import { resolveImpact, applyBlast, applyTorpedo, checkDeath, kill, type ImpactReport } from '../damage/DamageModel';
 import { penKind } from '../ballistics/armor';
@@ -71,9 +74,17 @@ export interface WorldEvents extends Record<string, unknown> {
   capture: { point: CapturePointState; team: Team };
   /** an artillery round is ~2 s from impact (whistle) */
   incoming: { pos: Vector3; eta: number; team: Team };
+  /** a radar site or fuel tank was destroyed */
+  structure: StructureEvent;
+  /** a side without a fuel depot loses a ticket (every 20 s) */
+  fuelBleed: { team: Team };
 }
 
+const WEATHER_NAME: Record<string, string> = { squall: 'tropical squall', sandstorm: 'sandstorm', blizzard: 'blizzard', clear: 'clear skies' };
+
 const _a = new Vector3(), _b = new Vector3(), _c = new Vector3(), _dir = new Vector3(), _d2 = new Vector3(), _q = new Quaternion(), _e = new Euler();
+export const MAX_SLICKS = 6;
+const _hitT = { t: 0 }, _w1 = new Vector3(), _w2 = new Vector3();
 let MISSILE_ID = 1;
 
 export class World {
@@ -94,18 +105,30 @@ export class World {
   /** focus point for AI LOD (camera/player position) */
   focus = new Vector3();
   windX = 2; windZ = 1;
+  /** dynamic live weather (visibility, sea state, wind) */
+  readonly weather: Weather;
   /** enemies each team currently holds a sensor track on (1 Hz); feeds fire missions and the HUD */
   readonly teamSpotted: [Set<Unit>, Set<Unit>] = [new Set(), new Set()];
   /** AWACS full-theatre sweep active until this sim time (per team) */
   readonly awacsUntil: [number, number] = [-1, -1];
   /** tactical support call-ins (FPV, barrage, airstrike) */
   readonly support = new SupportOps(this);
+  /** burnt-out armour left on the field as hard cover */
+  readonly wrecks = new WreckField();
+  /** radar sites and fuel depots */
+  readonly structures: StructureField;
+  /** fuel-oil slicks spreading from sunk ships (newest MAX_SLICKS); `burn` seconds of surface fire */
+  readonly slicks: { x: number; z: number; r: number; born: number; burn: number }[] = [];
 
   constructor(readonly map: MapDef, readonly tod: TimeOfDay, seed = 1) {
     this.rng = new Rng(seed);
     this.terrain = new Terrain(map);
     this.waves = new WaveField(SEA_STATES[tod === 'storm' ? 'rough' : 'calm']);
     this.points = map.points.map((p) => ({ ...p, owner: -1 as const, progress: 0 }));
+    // weather draws from its own stream so fronts never perturb the combat random sequence
+    this.weather = new Weather(map.kind, tod, new Rng(seed * 7919 + 13));
+    this.stepWeather(0);
+    this.structures = new StructureField(this);
   }
 
   isNight() { return this.tod === 'night'; }
@@ -162,10 +185,18 @@ export class World {
     this.stepMissiles(dt);
     this.stepDecoys(dt);
     this.stepCapture(dt);
+    this.stepWeather(dt);
+    this.structures.step(dt);
     if (this.tick % 60 === 1) this.updateSpotting();
     if (this.tick % 30 === 7) this.updateJamming();
     // remove long-dead wrecks (keep a while for visuals)
-    if (this.tick % 60 === 0) this.units = this.units.filter((u) => !u.removed && (u.alive || this.time - u.deathTime < 45 || u.isPlayer));
+    if (this.tick % 60 === 0) {
+      this.units = this.units.filter((u) => {
+        const keep = !u.removed && (u.alive || this.time - u.deathTime < 45 || u.isPlayer);
+        if (!keep && !u.removed) this.wrecks.settle(u); // the hulk stays behind as cover
+        return keep;
+      });
+    }
   }
 
   /** Team sensor picture: an enemy is tracked when any friendly unit within 6 km can see it. */
@@ -178,6 +209,7 @@ export class World {
         if (!e.alive || e.team === team) continue;
         // an AWACS sweep holds every contact in the theatre, stealth and submerged boats included
         if (awacs) { set.add(e); continue; }
+        if (this.radarSees(team, e)) { set.add(e); continue; }
         for (const a of this.units) {
           if (!a.alive || a.team !== team) continue;
           if (a.pos.distanceToSquared(e.pos) > 6000 * 6000 && !(a.def.radar > 30000 && e.domain !== 'ground')) continue;
@@ -185,6 +217,33 @@ export class World {
         }
       }
     }
+  }
+
+  /** Advance the weather and push it into the sea state and the wind. */
+  private stepWeather(dt: number) {
+    const started = this.weather.step(dt);
+    const c = this.weather.cur;
+    // the storm preset already starts from the rough swell
+    this.waves.setSea(c.sea / (this.tod === 'storm' ? 2.4 : 1));
+    const wl = Math.hypot(this.windX, this.windZ) || 1;
+    this.windX = (this.windX / wl) * c.wind;
+    this.windZ = (this.windZ / wl) * c.wind;
+    if (started) {
+      const msg = started === 'clear' ? 'Weather: the front is passing, visibility improving' : `Weather: ${WEATHER_NAME[started]} moving in. Visual range dropping, use thermal and radar`;
+      this.radio(msg, -1, started === 'clear' ? 'info' : 'warn');
+    }
+  }
+
+  /** A team's surviving early-warning radar has this contact (mast-top line of sight, stealth shortens range). */
+  radarSees(team: Team, e: Unit) {
+    if (e.submerged()) return false;
+    for (const r of this.structures.radars(team)) {
+      const d = Math.hypot(e.pos.x - r.pos.x, e.pos.z - r.pos.z);
+      const range = e.domain === 'ground' ? RADAR_GROUND_RANGE : RADAR_AIR_RANGE * Math.min(1, Math.pow(Math.max(e.def.rcs, 1e-4) / 5, 0.25)) * this.radarFactor(e, d);
+      if (d > range) continue;
+      if (this.terrain.los(r.pos.x, r.pos.y + r.h, r.pos.z, e.pos.x, e.pos.y + (e.domain === 'ground' ? 1.5 : 2), e.pos.z)) return true;
+    }
+    return false;
   }
 
   awacsActive(team: Team) { return this.time < this.awacsUntil[team]; }
@@ -523,7 +582,7 @@ export class World {
           if (d > radarRange) return;
         }
       } else if (spec.seeker === 'ir' && dom === 'air') {
-        if (d > 11000 * Math.min(1.5, sig)) return;
+        if (d > 11000 * Math.min(1.5, sig) * this.weather.cur.thermal) return;
       }
       const score = (1 - cos) * 4000 + d * 0.05;
       if (score < bestScore) { bestScore = score; best = t; }
@@ -549,11 +608,17 @@ export class World {
       return d < sonar || (t.transient > 0 && d < 9000);
     }
     if (u.submerged()) return t.domain === 'naval' && d < 16000 + (t.def.cls === 'carrier' ? 6000 : 0);
-    const night = this.isNight() || this.tod === 'storm';
+    const night = this.isNight(); // storms are handled by the weather below
     let range = t.domain === 'air' ? 9000 : t.domain === 'naval' ? 12000 : 3500;
     if (night && !u.hasThermal()) range *= 0.35;
+    // weather: rain, sand and snow cut optical range hard; thermal sights see further through them
+    range *= u.hasThermal() ? this.weather.cur.thermal : this.weather.cur.optics;
     if (u.def.radar > 0 && (t.domain === 'air' || t.domain === 'naval')) range = Math.max(range, u.def.radar * Math.pow(t.def.rcs, 0.25) * this.radarFactor(t, d) * (1 - 0.35 * u.jammed));
     if (d > range) return false;
+    // wrecks are hard cover between anything near the ground
+    if (this.wrecks.list.length && (u.domain !== 'air' || t.domain !== 'air') && this.wrecks.intersect(_w1.copy(u.pos).setY(u.pos.y + (u.domain === 'ground' ? 2.5 : 1)), _w2.copy(t.pos).setY(t.pos.y + (t.domain === 'ground' ? 1.8 : 1)), false)) return false;
+    // fuel tanks and the radar cabin are solid too
+    if (this.structures.list.length && this.structures.intersect(_w1.copy(u.pos).setY(u.pos.y + 2.5), _w2.copy(t.pos).setY(t.pos.y + 1.8), _hitT)) return false;
     // smoke blocks
     for (const s of this.smoke) {
       if (distPointSegment(s.pos, u.pos, t.pos) < s.r) return false;
@@ -665,7 +730,7 @@ export class World {
       p.vel.multiplyScalar(1 - p.shell.drag * sp * dt);
       p.vel.y -= 9.81 * dt;
       p.pos.addScaledVector(p.vel, dt);
-      const segLen = p.pos.distanceTo(p.prev);
+      let segLen = p.pos.distanceTo(p.prev);
       p.dist += segLen;
       p.life += dt;
       let done = false;
@@ -687,6 +752,18 @@ export class World {
             break;
           }
         }
+      }
+      // a wreck on this step's path shortens it to the point of impact
+      let wreckHit = false;
+      if (!done && this.wrecks.list.length && this.wrecks.intersect(p.prev, p.pos, true, _hitT)) {
+        p.pos.lerpVectors(p.prev, p.pos, _hitT.t);
+        segLen = p.pos.distanceTo(p.prev);
+        wreckHit = true;
+      }
+      let structHit: Structure | null = null;
+      if (!done) {
+        const st = this.structures.intersect(p.prev, p.pos, _hitT);
+        if (st) { p.pos.lerpVectors(p.prev, p.pos, _hitT.t); segLen = p.pos.distanceTo(p.prev); structHit = st; wreckHit = false; }
       }
       // units
       if (!done) {
@@ -736,6 +813,19 @@ export class World {
           }
         }
       }
+      // installations: steel tanks and the radar mast take the round
+      if (!done && structHit) {
+        this.bus.emit('impact', { pos: p.pos.clone(), kind: structHit.alive ? 'armor' : 'building', caliber: p.shell.caliber });
+        if (structHit.alive) this.structures.hit(structHit, p.shell.dmg * (penKind(p.shell.type) === 'KE' ? 0.35 : 0.6), p.owner);
+        if (p.shell.explosive > 0.02) this.explode(p.pos, p.shell.explosive, p.owner, p.shell.name, false);
+        done = true;
+      }
+      // hard cover: a burnt-out hulk stops the round; nothing beyond it on this step can be hit
+      if (!done && wreckHit) {
+        this.bus.emit('impact', { pos: p.pos.clone(), kind: 'armor', caliber: p.shell.caliber });
+        if (p.shell.explosive > 0.02) this.explode(p.pos, p.shell.explosive, p.owner, p.shell.name, false);
+        done = true;
+      }
       // terrain / water / buildings
       if (!done) {
         const ground = this.terrain.heightAt(p.pos.x, p.pos.z);
@@ -763,6 +853,7 @@ export class World {
     if (kg <= 0) return;
     const air = pos.y > this.terrain.surfaceAt(pos.x, pos.z) + 8;
     this.bus.emit('explosion', { pos: pos.clone(), kg, water, air });
+    this.structures.blast(pos, kg, owner);
     const r = 20 + 6 * Math.cbrt(kg);
     for (const u of this.grid.query(pos.x, pos.z, r + 30)) {
       // a direct hit was already resolved as a penetration (ships take their warhead damage there); against armour a
@@ -785,6 +876,12 @@ export class World {
     if (this.killedSet.has(victim.id)) return;
     this.killedSet.add(victim.id);
     victim.deathTime = this.time;
+    if (victim.domain === 'ground') this.wrecks.add(victim);
+    if (victim.domain === 'naval') {
+      // bunker fuel spreads from the hull; bigger ships leave bigger slicks, and they burn for a while
+      this.slicks.push({ x: victim.pos.x, z: victim.pos.z, r: 30 + victim.def.dims[2] * 0.9, born: this.time, burn: 45 + victim.def.dims[2] * 0.2 });
+      if (this.slicks.length > MAX_SLICKS) this.slicks.shift();
+    }
     const k = killer ?? victim.killedBy ?? victim.lastDamagedBy;
     if (k && k.team !== victim.team) k.kills++;
     // assist credit
@@ -901,6 +998,20 @@ export class World {
           if (t.isPlayer) this.radio('APS intercepted inbound missile', t.team, 'good');
           continue;
         }
+      }
+      // an installation or a wreck in the way takes the hit (checked first so nothing behind it on this step can be struck)
+      if (!detonate && !s.torpedo) {
+        const st = this.structures.intersect(m.prevPos, m.pos, _hitT);
+        if (st) {
+          m.pos.lerpVectors(m.prevPos, m.pos, _hitT.t);
+          detonate = true;
+          // shaped charges hole the steel; the blast below does the rest
+          if (s.pen > 0) this.structures.hit(st, 120 + s.pen * 0.15, m.owner);
+        }
+      }
+      if (!detonate && !s.torpedo && this.wrecks.list.length && this.wrecks.intersect(m.prevPos, m.pos, false, _hitT)) {
+        m.pos.lerpVectors(m.prevPos, m.pos, _hitT.t);
+        detonate = true;
       }
       // contact with units
       if (!detonate) {

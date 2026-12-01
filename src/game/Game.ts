@@ -16,6 +16,7 @@ import { CameraRig } from '../render/engine/CameraRig';
 import { HitCam } from '../render/xray/HitCam';
 import { Input } from '../input/Input';
 import { audio } from '../audio/AudioEngine';
+import { Spectator } from './Spectator';
 import { Hud } from '../ui/hud/Hud';
 import { BootCamp } from './BootCamp';
 import { launchFromCarrier } from '../sim/vehicles/naval/carrier';
@@ -77,6 +78,11 @@ export class Game {
   /** seconds of "signal lost" static after the FPV link ends */
   fpvLost = 0;
   private lwrLatch = false;
+  private thunderSeen = 0;
+  /** slow-motion orbit of a showcase kill (flagship or > 2 km) */
+  /** AI-vs-AI spectator cameras (spectate mode only) */
+  readonly spectator: Spectator | null;
+  killCam: { victim: Unit; t: number; dur: number; title: string; sub: string; a0: number } | null = null;
   private fpvSaved = { yaw: 0, pitch: 0 };
 
   constructor(readonly app: AppLike, readonly setup: BattleSetup) {
@@ -90,7 +96,7 @@ export class Game {
     }, setup.seed + 5);
     this.stats = {
       setup, outcome: 'quit', kills: { ground: 0, air: 0, naval: 0 }, deaths: 0, credits: 0, xp: 0, stars: 0, time: 0, longestKill: 0, bvr: 0,
-      intercepts: 0, apsSaves: 0, captures: 0, shipsSunk: 0, aircraftDowned: 0, vehiclesUsed: [], swaps: 0,
+      intercepts: 0, apsSaves: 0, captures: 0, shipsSunk: 0, structures: 0, aircraftDowned: 0, vehiclesUsed: [], swaps: 0,
     };
     this.scene = new BattleScene(app.gfx, this.world);
     this.rig = new CameraRig(this.scene.camera);
@@ -109,10 +115,18 @@ export class Game {
       const u = this.spawnGroupUnit(dom, VEHICLE_BY_ID[id]);
       if (u) this.group[dom] = u;
     }
+    const wx = this.world.weather;
+    if (range) { wx.dynamic = false; wx.set('clear', 0); }
+    else if (setup.weather && setup.weather !== 'dynamic') { wx.dynamic = false; wx.set(setup.weather, 0); }
     if (range) { this.setupRange(); for (const u of Object.values(this.group)) if (u) u.holdFire = true; this.world.support.aiEnabled = false; }
     else this.director!.deploy();
     const first = this.group[setup.start] ?? Object.values(this.group)[0];
     this.hud = new Hud(this);
+    if (setup.mode === 'spectate') {
+      this.world.support.aiTeams = [0, 1];
+      this.spectator = new Spectator(this);
+      this.hud.buildSpectator();
+    } else this.spectator = null;
     if (first) this.takeControl(first, true);
     this.bindEvents();
     this.loop = new FixedLoop((dt) => this.step(dt), (a, dt) => this.frame(a, dt));
@@ -348,6 +362,15 @@ export class Game {
       b.on('aps', ({ unit }) => {
         if (unit === this.player) { this.stats.apsSaves++; this.hud.flashText('APS INTERCEPT', '#b8f04a'); audio.voice('Active protection engaged', 2); this.app.haptic('medium'); }
       }),
+      b.on('structure', ({ s, by, depotLost }) => {
+        if (by && by === this.player && s.team !== by.team) {
+          this.stats.structures++;
+          if (s.kind === 'radar') { this.award(350, 160, 'Radar site destroyed'); this.hud.flashText('RADAR DESTROYED', '#ffb020'); }
+          else { this.award(200, 90, depotLost ? 'Fuel depot destroyed' : 'Fuel tank destroyed'); this.hud.flashText(depotLost ? 'DEPOT DESTROYED' : 'FUEL TANK HIT', '#ffb020'); }
+          this.app.haptic('success');
+        }
+        if (s.team === 0) audio.voice(s.kind === 'radar' ? 'Early warning radar is down' : depotLost ? 'Fuel depot lost' : 'Fuel depot under attack', 3);
+      }),
       b.on('capture', ({ team }) => {
         if (team === 0) {
           const p = this.player;
@@ -377,6 +400,8 @@ export class Game {
       const cross = victim.domain !== killer.domain ? 1.25 : 1;
       this.award(Math.round(base * cross), Math.round(base * 0.6 * cross), `${victim.def.short} destroyed${cross > 1 ? ' · cross-domain' : ''}`);
       this.hud.killBanner(`${victim.def.name}`, `${(d / 1000).toFixed(2)} km · ${cause}`);
+      const flagship = ['carrier', 'cruiser', 'destroyer', 'submarine', 'bomber'].includes(victim.def.cls);
+      if (this.app.save.data.settings.cinematic && !this.killCam && !this.fpv && (flagship || d > 2000)) this.startKillCam(victim, flagship ? 'FLAGSHIP KILL' : 'LONG-RANGE KILL', `${victim.def.name} · ${(d / 1000).toFixed(2)} km · ${cause}`);
       audio.voice(victim.domain === 'air' ? 'Splash one' : victim.domain === 'naval' ? 'Target sunk' : 'Target destroyed', 1.5);
       this.app.haptic('success');
     } else if (victim === p) {
@@ -391,6 +416,31 @@ export class Game {
     if (killer && victim.team !== killer.team && (victim.domain !== 'air' || near(victim.pos, this.scene.camera.position, 5000))) {
       this.hud.killFeed(killer, victim);
     }
+  }
+
+  private startKillCam(victim: Unit, title: string, sub: string) {
+    const p = this.player;
+    // open on the side the shot came from, then sweep round
+    const a0 = p ? Math.atan2(p.pos.x - victim.pos.x, p.pos.z - victim.pos.z) : 0;
+    this.killCam = { victim, t: 0, dur: 3.4, title, sub, a0 };
+    this.rig.cut();
+    audio.voice(title === 'FLAGSHIP KILL' ? 'Flagship destroyed' : 'Long range kill', 0);
+  }
+
+  /** Slow-motion orbit on a kill the viewer did not make (spectator showcase). */
+  showcaseKill(victim: Unit) {
+    const k = victim.killedBy ?? victim.lastDamagedBy;
+    const d = k ? k.pos.distanceTo(victim.pos) : 0;
+    this.startKillCam(victim, 'FLAGSHIP DOWN', `${victim.def.name}${k ? ` · by ${k.def.short}${d > 0 ? ` at ${(d / 1000).toFixed(1)} km` : ''}` : ''}`);
+  }
+
+  /** Skip the kill cam (any tap / fire). */
+  endKillCam() {
+    if (!this.killCam) return;
+    this.killCam = null;
+    this.loop.timeScale = this.paused ? 0 : 1;
+    if (this.player) this.rig.reset(this.player);
+    else this.rig.cut();
   }
 
   pushFeed(text: string, tone: FeedItem['tone']) {
@@ -503,6 +553,12 @@ export class Game {
     if (inp.wasPressed('pause')) this.togglePause();
     if (inp.wasPressed('map')) this.hud.toggleMap();
     if (inp.wasPressed('wheel')) this.hud.openWheel();
+    if (this.spectator && !this.paused) {
+      if (this.killCam && (inp.wasPressed('fire') || inp.wasPressed('fire2'))) this.endKillCam();
+      this.spectator.input(inp, dt);
+      inp.endFrame();
+      return;
+    }
     if (this.paused || !p) { inp.endFrame(); return; }
     if (!p.alive) {
       if (inp.wasPressed('swap')) this.cycleSwap();
@@ -514,6 +570,13 @@ export class Game {
     for (const id of ['fpv', 'awacs', 'barrage', 'strike'] as CallInId[]) if (inp.wasPressed(`call-${id}`)) this.callIn(id);
     if (inp.wasPressed('ecm')) this.toggleEcm();
     if (this.fpv) { this.fpvInput(dt); inp.endFrame(); return; }
+    // a trigger press skips the kill cam (the press itself is swallowed so it does not waste a round)
+    if (this.killCam) {
+      if (inp.wasPressed('fire') || inp.wasPressed('fire2') || inp.wasPressed('fire3')) this.endKillCam();
+      p.controls.fire[0] = p.controls.fire[1] = p.controls.fire[2] = false;
+      inp.endFrame();
+      return;
+    }
     const c = p.controls;
     const mv = inp.move();
     const s = this.app.save.data.settings;
@@ -777,6 +840,7 @@ export class Game {
     const w = this.world;
     const p = this.player;
     if (p) w.focus.copy(p.pos);
+    else if (this.spectator) w.focus.copy(this.scene.camera.position);
     w.step(dt, this.ai.step);
     this.director?.step(dt);
     if (this.practice) this.stepRange(dt);
@@ -844,6 +908,7 @@ export class Game {
     } else if (outcome === 'victory') { st.credits += 1200; st.xp += 600; }
     else if (outcome === 'draw') { st.credits += 500; st.xp += 250; }
     if (this.setup.mode === 'range') { st.credits = 0; st.xp = Math.round(st.xp * 0.2); }
+    if (this.setup.mode === 'spectate') { st.credits = 0; st.xp = 0; }
     if (this.setup.mode === 'bootcamp') {
       const first = !this.app.save.data.tutorialDone;
       st.credits = outcome === 'victory' && first ? 1500 : 0;
@@ -881,7 +946,7 @@ export class Game {
       const awacs = w.awacsActive(0);
       for (const e of w.units) {
         if (!e.alive || e.team === 0) continue;
-        if (awacs) { this.spotted.add(e); continue; }
+        if (awacs || this.spectator || w.radarSees(0, e)) { this.spotted.add(e); continue; }
         for (const a of allies) { if (a.pos.distanceToSquared(e.pos) < 4500 * 4500 && w.canSee(a, e)) { this.spotted.add(e); break; } }
       }
     }
@@ -896,12 +961,25 @@ export class Game {
       } else if (this.seekerTarget) { this.seekerTarget = null; audio.warn(null); }
     }
     // camera
-    if (this.fpv && !this.fpv.alive) this.endFpv(false);
+    if (this.killCam) {
+      const k = this.killCam;
+      k.t += real;
+      // ease into 0.2x, hold, ease back out over the last half second
+      const s = k.t < 0.3 ? 1 - (k.t / 0.3) * 0.8 : k.t > k.dur - 0.5 ? 0.2 + ((k.t - (k.dur - 0.5)) / 0.5) * 0.8 : 0.2;
+      this.loop.timeScale = this.paused ? 0 : clamp(s, 0.2, 1);
+      const v = k.victim;
+      const R = Math.max(26, Math.max(v.def.dims[0], v.def.dims[2]) * 1.7);
+      _d.copy(v.pos);
+      _d.y += v.def.dims[1] * 0.5;
+      this.rig.updateCinematic(_d, R, k.a0 + k.t * 0.45, R * 0.3 + 3, w, real, 46);
+      if (k.t >= k.dur) this.endKillCam();
+    } else if (this.spectator) this.spectator.update(real);
+    else if (this.fpv && !this.fpv.alive) this.endFpv(false);
     this.fpvLost = Math.max(0, this.fpvLost - real);
     if (p && this.fpv) {
       w.support.steerFpv(this.fpv, this.rig.dir(_d));
       this.rig.updateFpv(this.fpv, w, p, real);
-    } else if (p) {
+    } else if (p && !this.killCam) {
       if (!p.alive && this.deadTimer > 0.4) this.rig.mode = 'orbit';
       this.rig.update(p, w, real, this.shake * (this.app.save.data.settings.cinematic ? 1 : 0.4));
     }
@@ -913,6 +991,10 @@ export class Game {
     else audio.updateEngine(0, false, 0);
     audio.musicUpdate(this.intensity(), real);
     audio.jamStatic(p && p.alive && !this.paused && (p.def.radar > 0 || p.domain === 'air') ? p.jammed : 0);
+    const wx = this.world.weather;
+    const under = !!(p && p.alive && p.depth > 8);
+    audio.ambience(this.paused || under ? 0 : wx.cur.rain, this.paused || under ? 0 : Math.min(1, Math.max(0, wx.cur.wind - 3) / 15), this.world.time);
+    if (wx.strikes !== this.thunderSeen) { this.thunderSeen = wx.strikes; if (!under) audio.thunder(400 + Math.random() * 5000); }
     audio.update();
     // render (hide own hull inside the gunner sight; jets keep the cockpit-less chase view)
     this.scene.units.hideId = p && this.rig.mode === 'scope' ? p.id : -1;
@@ -966,6 +1048,7 @@ export class Game {
     this.input.dispose();
     this.hud.dispose();
     this.hitcam.dispose();
+    this.spectator?.dispose();
     this.bootcamp?.dispose();
     this.scene.dispose();
     audio.setEngine(null);

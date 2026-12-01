@@ -145,6 +145,31 @@ export class Effects {
     }
     this.tracers.end();
     if (tick) {
+      // burning installations: a ruptured tank burns for minutes with a towering black plume; a felled radar smoulders
+      for (const st of w.structures.list) {
+        if (st.alive) continue;
+        const age = w.time - st.destroyedAt, life = st.kind === 'fueltank' ? 150 : 25;
+        if (age > life || st.pos.distanceTo(this.focus) > 5000) continue;
+        const k = 1 - age / life;
+        const top = st.pos.y + (st.kind === 'fueltank' ? 6.5 : 2);
+        const rr = st.kind === 'fueltank' ? 5.5 : 3;
+        const a = Math.random() * Math.PI * 2;
+        this.glow.emit(st.pos.x + Math.cos(a) * rr * Math.random(), top, st.pos.z + Math.sin(a) * rr * Math.random(), R(-1, 1), R(4, 8), R(-1, 1), R(0.5, 1.1), 3, 9 * k + 2, 0xffb050, 0xff3a10, 0.9 * k, 1, 3, 1.2);
+        this.smoke.emit(st.pos.x, top + 4, st.pos.z, R(-1, 1) + w.windX * 0.7, R(6, 11), R(-1, 1) + w.windZ * 0.7, R(10, 18), 5, 26 * k + 6, 0x121110, 0x34312e, 0.75 * k, 0.3, 0.8, 0.6);
+      }
+      // burning fuel on the water: flame tongues and a black column scattered over the spreading slick
+      for (const sl of w.slicks) {
+        const age = w.time - sl.born;
+        if (age > sl.burn || Math.hypot(sl.x - this.focus.x, sl.z - this.focus.z) > 4000) continue;
+        const k = 1 - age / sl.burn;
+        const r = sl.r * (1 - Math.exp(-age / 35)) * 0.6;
+        for (let n = 0; n < 2; n++) {
+          const a = Math.random() * Math.PI * 2, rr = Math.sqrt(Math.random()) * r;
+          const x = sl.x + Math.cos(a) * rr, z = sl.z + Math.sin(a) * rr;
+          this.glow.emit(x, 0.4, z, R(-1, 1), R(2, 5), R(-1, 1), R(0.4, 0.9), 2, 5 * k + 1.5, 0xffb050, 0xff3a10, 0.85 * k, 1, 3, 1.2);
+          if (n === 0) this.smoke.emit(x, 3, z, R(-1, 1) + w.windX * 0.6, R(4, 8), R(-1, 1) + w.windZ * 0.6, R(6, 11), 3, 16, 0x141210, 0x3a3734, 0.7 * k, 0.3, 0.8, 0.6);
+        }
+      }
       for (const u of w.units) {
         const d = u.pos.distanceTo(this.focus);
         if (d > 3500) continue;

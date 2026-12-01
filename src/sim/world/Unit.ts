@@ -107,6 +107,8 @@ export class Unit implements Trackable {
   lastDamageTime = -99;
   spawnTime = 0;
   camo = 0;
+  /** radio callsign (aircraft, armour) or hull number (ships); empty when unassigned */
+  callsign = '';
   crewTransfer = 0;
   muzzleFlash = 0;
   terSel = 0;

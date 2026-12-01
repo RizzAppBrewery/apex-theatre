@@ -135,6 +135,31 @@ export class AIController {
     return best;
   }
 
+  /** Nearest living enemy radar site or fuel tank in gun range with a clear line of fire, if any. */
+  private structCache = new Map<number, { at: number; st: ReturnType<AIController['findStructure']> }>();
+  private structureTarget(u: Unit) {
+    const c = this.structCache.get(u.id);
+    if (c && this.world.time - c.at < 0.5 && (!c.st || c.st.alive)) return c.st;
+    const st = this.findStructure(u);
+    this.structCache.set(u.id, { at: this.world.time, st });
+    return st;
+  }
+
+  private findStructure(u: Unit) {
+    const w = this.world;
+    const gun = u.weapons.find((x) => x.mount.slot === 'primary');
+    if (!gun || !gun.def.targets.includes('ground')) return null;
+    let best = null as null | (typeof w.structures.list)[number], bd = Math.min(gun.def.range, 2500);
+    for (const st of w.structures.list) {
+      if (!st.alive || st.team === u.team) continue;
+      const d = u.pos.distanceTo(st.pos);
+      if (d > bd) continue;
+      if (!w.terrain.los(u.pos.x, u.pos.y + 2.5, u.pos.z, st.pos.x, st.pos.y + Math.min(st.h, 6), st.pos.z)) continue;
+      bd = d; best = st;
+    }
+    return best;
+  }
+
   /** Aim controls at target with ballistic lead for weapon w. Returns angle error (rad) between gun and solution. */
   private aimAt(u: Unit, w: WeaponState, t: Trackable, s: AIState) {
     const world = this.world;
@@ -220,6 +245,22 @@ export class AIController {
           s.waypoint.lerp(_a.set(sp.x, 0, sp.z), 0.78);
         }
       }
+      // armour and IFVs take up a firing position behind a nearby burnt-out hulk, on its far side from the threat
+      const threat = s.target ? { x: s.target.pos.x, z: s.target.pos.z } : goal;
+      if (threat && (u.def.cls === 'mbt' || u.def.cls === 'ifv') && w.wrecks.list.length && this.rng.chance(0.6)) {
+        let best = null as null | (typeof w.wrecks.list)[number], bd = 260;
+        for (const wk of w.wrecks.list) {
+          if (!wk.solid) continue;
+          const d = Math.hypot(wk.pos.x - u.pos.x, wk.pos.z - u.pos.z);
+          const toThreat = Math.hypot(threat.x - wk.pos.x, threat.z - wk.pos.z);
+          if (d < bd && toThreat > 150 && toThreat < 2500) { bd = d; best = wk; }
+        }
+        if (best) {
+          const tx = threat.x - best.pos.x, tz = threat.z - best.pos.z, tl = Math.hypot(tx, tz) || 1;
+          const off = best.hz + u.def.dims[2] * 0.6 + 2;
+          s.waypoint.set(best.pos.x - (tx / tl) * off, 0, best.pos.z - (tz / tl) * off);
+        }
+      }
     }
     const t = s.target;
     const dist = t ? u.pos.distanceTo(t.pos) : Infinity;
@@ -251,7 +292,18 @@ export class AIController {
       if (engaging && dist < 1200 && u.def.cls === 'mbt' && (u as any)._halt > 0) c.throttle = 0;
     } else { c.throttle = 0; c.steer = 0; }
     // engagement
-    if (!t) { c.aim.set(fx, 0, fz); return; }
+    if (!t) {
+      // nothing hostile in sight: lay the gun on an enemy installation within range
+      const st = this.structureTarget(u);
+      const gun = u.weapons.find((x) => x.mount.slot === 'primary');
+      if (st && gun && u.def.cls !== 'spaa') {
+        const err = this.aimAt(u, gun, st, s);
+        if (err < SKILL[this.skill].fireCone * 1.5 && gun.cooldown <= 0 && gun.ammo > 0) w.tryFire(u, gun);
+        return;
+      }
+      c.aim.set(fx, 0, fz);
+      return;
+    }
     if (u.def.cls === 'artillery') return;
     const primary = u.weapons.find((x) => x.mount.slot === 'primary')!;
     const isAir = (t as Unit).domain === 'air' || t instanceof Missile;

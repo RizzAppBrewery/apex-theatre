@@ -11,8 +11,9 @@ export class Ocean {
   readonly mesh: THREE.Mesh;
   readonly material: THREE.ShaderMaterial;
   private cell: number;
+  private lastSea = 1;
 
-  constructor(waves: WaveField, atm: AtmosphereSettings, heightTex: THREE.DataTexture, extent: number, quality: number) {
+  constructor(readonly waves: WaveField, atm: AtmosphereSettings, heightTex: THREE.DataTexture, extent: number, quality: number) {
     const res = quality >= 3 ? 256 : quality >= 2 ? 192 : 128;
     const size = 5000;
     this.cell = size / res;
@@ -38,6 +39,7 @@ export class Ocean {
         uSunDir: { value: atm.sunDir }, uSunColor: { value: atm.sunColor }, uZenith: { value: atm.zenith }, uHorizon: { value: atm.horizon },
         uDeep: { value: atm.waterDeep }, uShallow: { value: atm.waterShallow }, uFogColor: { value: atm.fogColor }, uFogDensity: { value: atm.fogDensity },
         uHeight: { value: heightTex }, uExtent: { value: extent }, uThermal: { value: 0 }, uCam: { value: new THREE.Vector3() },
+        uSlick: { value: Array.from({ length: 6 }, () => new THREE.Vector4(0, 0, 0, -1)) },
       },
       vertexShader: /* glsl */ `
         uniform float uTime; uniform vec4 uWaves[4]; uniform float uSteep[4]; uniform int uCount; uniform vec3 uCam;
@@ -73,6 +75,7 @@ export class Ocean {
         uniform vec3 uSunDir, uSunColor, uZenith, uHorizon, uDeep, uShallow, uFogColor, uCam;
         uniform float uFogDensity, uExtent, uThermal, uTime;
         uniform sampler2D uHeight;
+        uniform vec4 uSlick[6]; // x, z, current radius, age (s); radius 0 = unused
         varying vec3 vWPos; varying vec3 vNormal; varying float vFoam;
         float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float n2(vec2 p){ vec2 i=floor(p), f=fract(p); vec2 u=f*f*(3.0-2.0*f);
@@ -80,9 +83,20 @@ export class Ocean {
         void main() {
           vec3 V = normalize(uCam - vWPos);
           float dist = length(uCam - vWPos);
+          // fuel oil from sunk ships: ragged-edged, wind-streaked, fading after a few minutes
+          float oil = 0.0;
+          for (int i = 0; i < 6; i++) {
+            vec4 s = uSlick[i];
+            if (s.z <= 0.0) continue;
+            vec2 o = vWPos.xz - s.xy;
+            float d = length(o * vec2(1.0, 1.25));
+            float edge = (n2(vWPos.xz * 0.04 + s.xy * 0.01) - 0.5) * 0.5 + (n2(vWPos.xz * 0.15) - 0.5) * 0.18;
+            float m = 1.0 - smoothstep(s.z * (0.55 + edge), s.z * (0.95 + edge), d);
+            oil = max(oil, m * (1.0 - smoothstep(240.0, 420.0, s.w)) * (0.65 + 0.35 * n2(vWPos.xz * 0.08 - s.w * 0.02)));
+          }
           // micro-normal ripples
           vec2 rp = vWPos.xz * 0.35 + vec2(uTime * 0.6, uTime * 0.4);
-          vec3 N = normalize(vNormal + vec3(n2(rp) - 0.5, 0.0, n2(rp + 17.3) - 0.5) * 0.25 * (1.0 - smoothstep(50.0, 600.0, dist)));
+          vec3 N = normalize(vNormal + vec3(n2(rp) - 0.5, 0.0, n2(rp + 17.3) - 0.5) * 0.25 * (1.0 - smoothstep(50.0, 600.0, dist)) * (1.0 - oil * 0.85));
           vec2 huv = (vWPos.xz + uExtent) / (2.0 * uExtent);
           float ground = (huv.x > 0.0 && huv.x < 1.0 && huv.y > 0.0 && huv.y < 1.0) ? texture2D(uHeight, huv).r : -40.0;
           float depth = max(vWPos.y - ground, 0.0);
@@ -90,15 +104,19 @@ export class Ocean {
           vec3 R = reflect(-V, N);
           vec3 sky = mix(uHorizon, uZenith, pow(max(R.y, 0.0), 0.5));
           vec3 water = mix(uShallow, uDeep, smoothstep(0.5, 18.0, depth));
-          vec3 col = mix(water, sky, fres);
+          // oil is near-black with a thin-film rainbow sheen where it thins out
+          water = mix(water, vec3(0.012, 0.012, 0.014), oil * 0.9);
+          vec3 film = 0.5 + 0.5 * cos(6.2831 * (vec3(0.0, 0.33, 0.67) + fres * 2.5 + n2(vWPos.xz * 0.05) * 1.5));
+          vec3 col = mix(water, sky, fres * (1.0 - oil * 0.35));
+          col += film * oil * (1.0 - oil) * 0.35;
           float spec = pow(max(dot(R, normalize(uSunDir)), 0.0), 220.0);
           col += uSunColor * spec * 3.0;
           float shore = 1.0 - smoothstep(0.0, 1.6, depth);
-          float foam = max(vFoam, shore * (0.6 + 0.4 * n2(vWPos.xz * 0.2 + uTime)));
+          float foam = max(vFoam, shore * (0.6 + 0.4 * n2(vWPos.xz * 0.2 + uTime))) * (1.0 - oil);
           col = mix(col, vec3(0.92, 0.95, 0.97), clamp(foam, 0.0, 1.0) * 0.75);
           float fog = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
           col = mix(col, uFogColor, clamp(fog, 0.0, 1.0));
-          if (uThermal > 0.5) col = vec3(0.04 + foam * 0.05 + fres * 0.05);
+          if (uThermal > 0.5) col = vec3(0.04 + foam * 0.05 + fres * 0.05 + oil * 0.12); // sun-warmed oil reads warmer than sea
           gl_FragColor = vec4(col, 1.0);
         }`,
     });
@@ -107,8 +125,21 @@ export class Ocean {
     this.mesh.renderOrder = -1;
   }
 
-  update(time: number, cam: THREE.Vector3) {
+  update(time: number, cam: THREE.Vector3, slicks: readonly { x: number; z: number; r: number; born: number }[] = []) {
     this.material.uniforms.uTime.value = time;
+    const us = this.material.uniforms.uSlick.value as THREE.Vector4[];
+    for (let i = 0; i < us.length; i++) {
+      const s = slicks[i];
+      if (!s) { us[i].set(0, 0, 0, -1); continue; }
+      const age = time - s.born;
+      us[i].set(s.x, s.z, s.r * (1 - Math.exp(-age / 35)) + 6, age);
+    }
+    // the weather scales the swell in place: keep the GPU waves identical to the CPU buoyancy waves
+    if (this.waves.sea !== this.lastSea) {
+      this.lastSea = this.waves.sea;
+      const uw = this.material.uniforms.uWaves.value as THREE.Vector4[], us = this.material.uniforms.uSteep.value as number[];
+      this.waves.waves.forEach((w, i) => { uw[i].z = w.amp; us[i] = w.steep; });
+    }
     this.material.uniforms.uCam.value.copy(cam);
     this.mesh.position.set(Math.round(cam.x / this.cell) * this.cell, 0, Math.round(cam.z / this.cell) * this.cell);
   }

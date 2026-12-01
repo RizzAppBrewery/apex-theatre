@@ -79,6 +79,8 @@ describe('tactical support', () => {
     const su57 = w.spawn(VEHICLE_BY_ID.su57, 1, new Vector3(-500, 6000, 3800), Math.PI);
     const sub = w.spawn(VEHICLE_BY_ID.ssn774, 1, new Vector3(3600, 0, 3000), Math.PI);
     sub.depth = sub.depthCmd = 60;
+    // with our early-warning radar site knocked out, nothing sees that far
+    for (const r of w.structures.radars(0)) r.alive = false;
     w.updateSpotting();
     expect(w.teamSpotted[0].has(su57)).toBe(false);
     expect(w.teamSpotted[0].has(sub)).toBe(false);

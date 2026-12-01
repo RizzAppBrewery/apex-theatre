@@ -86,6 +86,7 @@ button { font-family: var(--font); }
 .slider .notch { position: absolute; left: 100%; margin-left: 6px; font-size: 10px; color: var(--muted); white-space: nowrap; font-family: var(--mono); transform: translateY(-50%); }
 .slider .notch.on { color: var(--green); }
 .hud-top-right { position: absolute; top: calc(8px + var(--sat)); right: calc(10px + var(--sar)); display: flex; gap: 8px; pointer-events: auto; }
+.hud-top-right button.on { border-color: var(--amber); color: var(--amber); }
 .hud-top-right button { min-width: 52px; min-height: 52px; background: rgba(12,18,24,0.55); border: 1px solid var(--line); color: var(--text); border-radius: 6px; font-size: 13px; letter-spacing: 1px; }
 
 /* radial tactical wheel */
@@ -179,3 +180,6 @@ input.txt { width: 140px; text-transform: uppercase; user-select: text; -webkit-
 .tut-skip:active { background: rgba(255, 176, 32, 0.25); color: var(--text); }
 @keyframes hint-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 176, 32, 0.0); border-color: var(--amber); } 50% { box-shadow: 0 0 0 8px rgba(255, 176, 32, 0.35); border-color: #fff; } }
 .btn.hint, .hud-top-right button.hint, .wheel .slot.hint { animation: hint-pulse 1.1s ease-in-out infinite; border-color: var(--amber); }
+
+/* kill cam: only the trigger stays (it skips); everything else steps aside for the shot */
+#hud.killcam .hud-top-right, #hud.killcam .btn:not([data-id="fire"]), #hud.killcam .slider { opacity: 0; pointer-events: none; transition: opacity .25s; }

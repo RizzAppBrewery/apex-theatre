@@ -271,6 +271,62 @@ export class AudioEngine {
     this.jamNode.g.gain.setTargetAtTime(v, ctx.currentTime, 0.03);
   }
 
+  private ambNode: { rain: AudioBufferSourceNode; rainG: GainNode; wind: AudioBufferSourceNode; windF: BiquadFilterNode; windG: GainNode } | null = null;
+  /**
+   * Weather bed: hiss of rain (bandpassed white noise) and a gusting wind (lowpassed brown noise whose cutoff and
+   * level wander). rain/wind are 0..1; both 0 fades the bed out.
+   */
+  ambience(rain: number, wind: number, time: number) {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    if (!this.ambNode) {
+      if (rain < 0.02 && wind < 0.02) return;
+      const r = this.noiseSrc();
+      const rb = ctx.createBiquadFilter(); rb.type = 'bandpass'; rb.frequency.value = 5200; rb.Q.value = 0.4;
+      const rh = ctx.createBiquadFilter(); rh.type = 'highshelf'; rh.frequency.value = 9000; rh.gain.value = -8;
+      const rainG = ctx.createGain(); rainG.gain.value = 0;
+      r.connect(rb).connect(rh).connect(rainG).connect(this.sfx);
+      const wsrc = this.noiseSrc(true);
+      const windF = ctx.createBiquadFilter(); windF.type = 'lowpass'; windF.frequency.value = 400; windF.Q.value = 3;
+      const windG = ctx.createGain(); windG.gain.value = 0;
+      wsrc.connect(windF).connect(windG).connect(this.sfx);
+      r.start(); wsrc.start();
+      this.ambNode = { rain: r, rainG, wind: wsrc, windF, windG };
+    }
+    const t = ctx.currentTime;
+    const gust = 0.6 + 0.4 * Math.sin(time * 0.37) * Math.sin(time * 0.13 + 1.7);
+    this.ambNode.rainG.gain.setTargetAtTime(rain * 0.16, t, 0.4);
+    this.ambNode.windG.gain.setTargetAtTime(wind * 0.22 * gust, t, 0.3);
+    this.ambNode.windF.frequency.setTargetAtTime(220 + 700 * wind * gust, t, 0.3);
+  }
+
+  /** Thunder: a sharp crack for a near strike, then a long rolling rumble; `dist` (m) delays and darkens it. */
+  thunder(dist: number) {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime + Math.min(8, dist / SPEED_OF_SOUND);
+    const near = dist < 1500;
+    const dur = 3.5 + Math.random() * 2.5;
+    const src = this.noiseSrc(true);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(near ? 1800 : 600, t);
+    lp.frequency.exponentialRampToValueAtTime(90, t + dur);
+    const g = ctx.createGain();
+    const peak = near ? 0.9 : 0.5;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + (near ? 0.02 : 0.4));
+    // rolling: a few secondary swells as the sound arrives from different parts of the bolt
+    for (let k = 1; k <= 3; k++) {
+      const tk = t + dur * (0.15 + k * 0.18 + Math.random() * 0.05);
+      g.gain.exponentialRampToValueAtTime(peak * (0.25 + Math.random() * 0.2), tk - 0.15);
+      g.gain.exponentialRampToValueAtTime(peak * (0.6 - k * 0.12), tk);
+    }
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(lp).connect(g).connect(this.sfx);
+    src.start(t); src.stop(t + dur + 0.1);
+    if (near) this.burst(null, { f0: 6000, f1: 900, dur: 0.35, gain: 0.5, type: 'highpass', crack: 0.6 });
+  }
+
   /** Small UI / cockpit tones. */
   beep(freq: number, dur = 0.08, gain = 0.25, type: OscillatorType = 'square') {
     if (!this.ctx) return;
@@ -439,6 +495,7 @@ export class AudioEngine {
     this.loops.clear();
     if (this.music) { this.music.nodes.forEach((n) => n.stop()); this.music = null; }
     if (this.jamNode) { try { this.jamNode.src.stop(); } catch { /* already stopped */ } this.jamNode = null; }
+    if (this.ambNode) { for (const n of [this.ambNode.rain, this.ambNode.wind]) { try { n.stop(); } catch { /* already stopped */ } } this.ambNode = null; }
   }
 }
 
