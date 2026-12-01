@@ -6,7 +6,8 @@ import { Showroom } from '../render/engine/Showroom';
 import { VEHICLE_BY_ID } from '../data/vehicles';
 import { audio } from '../audio/AudioEngine';
 import { Game } from './Game';
-import { applyResult } from './progression';
+import { applyResult, MEDALS } from './progression';
+import { applyConquest, loadConquest, type ConquestOutcome } from './conquest';
 import type { AppLike, BattleResult, BattleSetup, HapticKind } from './types';
 import { clear, h } from '../ui/dom';
 import { mainMenu, debriefScreen } from '../ui/screens';
@@ -121,12 +122,25 @@ export class App implements AppLike {
     this.gfx.renderer.setRenderTarget(null);
     this.gfx.resize();
     const applied = applyResult(this.save.data, result);
+    // Dynamic Conquest: fold the battle into the campaign (a withdrawal counts as a loss)
+    let cq: ConquestOutcome | undefined;
+    const st = result.setup.mode === 'conquest' ? loadConquest(this.save.data.conquest) : null;
+    if (st && result.setup.sector) {
+      cq = applyConquest(st, result);
+      this.save.data.conquest = st;
+      this.save.data.credits += cq.bonus;
+      if (cq.done === 0 && !this.save.data.career.medals.includes('conquest')) {
+        this.save.data.career.medals.push('conquest');
+        const m = MEDALS.find((x) => x.id === 'conquest');
+        if (m) applied.newMedals.push(m);
+      }
+    }
     this.save.save();
     this.menuVisible = true;
     this.showroom.mode = 'model';
     const lastId = result.vehiclesUsed[result.vehiclesUsed.length - 1] ?? this.save.data.selected.ground;
     this.showVehicle(lastId);
-    this.setScreen(debriefScreen(this, result, applied), false, 0.26);
+    this.setScreen(debriefScreen(this, result, applied, cq), false, 0.26);
   }
 
   private requestFullscreen() {

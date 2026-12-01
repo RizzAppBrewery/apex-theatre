@@ -109,6 +109,8 @@ export class Unit implements Trackable {
   camo = 0;
   /** radio callsign (aircraft, armour) or hull number (ships); empty when unassigned */
   callsign = '';
+  /** number painted on the hull or tail (player's chosen number, ships' pennant); empty for none */
+  hull = '';
   crewTransfer = 0;
   muzzleFlash = 0;
   terSel = 0;

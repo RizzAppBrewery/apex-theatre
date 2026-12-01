@@ -1,4 +1,5 @@
 import { Vector3 } from 'three';
+import { CallsignBook } from '../callsigns';
 import { launchFromCarrier } from '../vehicles/naval/carrier';
 import { Rng } from '../../core/math';
 import { VEHICLES, type VehicleDef } from '../../data/vehicles';
@@ -35,6 +36,7 @@ export class BattleDirector {
   bleedTimer = 0;
   ended: -1 | 0 | 1 | 2 = -1; // 2 = draw/timeout
   spawned: [number, number] = [0, 0];
+  readonly callsigns = new CallsignBook();
   private radioTimer = 8;
 
   constructor(readonly world: World, readonly cfg: DirectorConfig, seed = 3) {
@@ -108,6 +110,9 @@ export class BattleDirector {
     const carrier = def.air?.carrier ? w.carrierFor(team) : null;
     if (carrier && (initial || this.rng.chance(0.65))) launchFromCarrier(u, carrier);
     u.camo = team === 0 ? { ground: 0, air: 6, naval: 3 }[dom] : { ground: 5, air: 7, naval: 4 }[dom];
+    u.callsign = this.callsigns.next(team, def.cls);
+    // ships wear their pennant number on the bow
+    if (dom === 'naval') u.hull = u.callsign.replace(/^[A-Z]+-/, '');
     this.spawned[team]++;
     return u;
   }

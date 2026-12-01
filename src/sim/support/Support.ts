@@ -66,6 +66,8 @@ export class SupportOps {
   aiEnabled = true;
   /** sides whose call-ins the AI runs (the player's side too when spectating) */
   aiTeams: Team[] = [1];
+  /** per-side call-in cooldown multipliers (Dynamic Conquest sector perks) */
+  cooldownMul: [Partial<Record<CallInId, number>>, Partial<Record<CallInId, number>>] = [{}, {}];
   private aiTimer = 20;
   private bound = false;
 
@@ -99,7 +101,7 @@ export class SupportOps {
   private spend(team: Team, id: CallInId): boolean {
     if (!this.canCall(team, id)) return false;
     this.score[team] -= CALL_IN_BY_ID[id].cost;
-    this.readyAt[team][id] = this.world.time + CALL_IN_BY_ID[id].cooldown;
+    this.readyAt[team][id] = this.world.time + CALL_IN_BY_ID[id].cooldown * (this.cooldownMul[team][id] ?? 1);
     return true;
   }
 

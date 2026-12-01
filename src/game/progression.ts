@@ -49,6 +49,12 @@ export const MEDALS: MedalDef[] = [
   { id: 'collector', name: 'Armory', desc: 'Own 12 vehicles', test: (s) => s.unlocked.length >= 12 },
   { id: 'general', name: 'Flag Officer', desc: 'Reach the rank of Brigadier', test: (s) => levelFor(s.xp).level >= 11 },
   { id: 'marathon', name: 'Marathon', desc: 'Spend 10 hours in combat', test: (s) => s.career.playTime >= 36000 },
+  { id: 'demolition', name: 'Demolition Crew', desc: 'Destroy 10 radar sites or fuel tanks', test: (s) => s.career.structures >= 10 },
+  { id: 'lights-out', name: 'Lights Out', desc: 'Destroy 4 installations in one battle', test: (_s, r) => !!r && r.structures >= 4 },
+  { id: 'fire-support', name: 'Fire Support', desc: 'Score 10 kills with call-ins', test: (s) => s.career.supportKills >= 10 },
+  { id: 'storm-rider', name: 'Storm Rider', desc: 'Win a battle in a squall, sandstorm or blizzard', test: (s) => s.career.stormWins >= 1 },
+  { id: 'breakthrough', name: 'Breakthrough', desc: 'Capture a Dynamic Conquest sector', test: (s) => s.career.sectorsTaken >= 1 },
+  { id: 'iron-wall', name: 'Iron Wall', desc: 'Break an enemy counter-attack in Dynamic Conquest', test: (_s, r) => !!r && r.setup.conquest?.kind === 'defend' && r.outcome === 'victory' },
   { id: 'conquest', name: 'Theater Liberated', desc: 'Win a full Dynamic Conquest campaign', test: (s) => s.career.medals.includes('conquest') },
 ];
 
@@ -64,6 +70,9 @@ export const CHALLENGE_POOL: ChallengeDef[] = [
   { id: 'c-swap', label: 'Hot-swap 6 times', goal: 6, measure: (r) => r.swaps, reward: 600 },
   { id: 'c-long', label: 'Score a kill beyond 2 km', goal: 1, measure: (r) => (r.longestKill >= 2000 ? 1 : 0), reward: 700 },
   { id: 'c-aps', label: 'Defeat 2 missiles with APS', goal: 2, measure: (r) => r.apsSaves, reward: 700 },
+  { id: 'c-struct2', label: 'Destroy 2 radar sites or fuel tanks', goal: 2, measure: (r) => r.structures, reward: 900 },
+  { id: 'c-support3', label: 'Score 3 kills with call-ins', goal: 3, measure: (r) => r.supportKills, reward: 900 },
+  { id: 'c-storm', label: 'Win a battle in bad weather', goal: 1, measure: (r) => (r.storm && r.outcome === 'victory' ? 1 : 0), reward: 1100 },
   { id: 'c-kills12', label: 'Score 12 kills', goal: 12, measure: (r) => r.kills.ground + r.kills.air + r.kills.naval, reward: 1200 },
 ];
 
@@ -106,6 +115,10 @@ export function applyResult(save: SaveData, r: BattleResult): Applied {
   c.shipsSunk += r.shipsSunk;
   c.aircraftDowned += r.aircraftDowned;
   c.captures += r.captures;
+  c.structures += r.structures;
+  c.supportKills += r.supportKills;
+  if (r.storm && r.outcome === 'victory') c.stormWins++;
+  if (r.setup.conquest?.kind === 'attack' && r.outcome === 'victory') c.sectorsTaken++;
   c.playTime += r.time;
   for (const id of r.vehiclesUsed) save.mastery[id] = (save.mastery[id] ?? 0) + Math.round(r.xp / Math.max(1, r.vehiclesUsed.length));
   if (r.setup.mission) {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { feedName } from '../../sim/callsigns';
 import { clamp } from '../../core/math';
 import type { Domain } from '../../data/weapons';
 import { SHELLS } from '../../data/weapons';
@@ -421,8 +422,7 @@ export class Hud {
   killBanner(title: string, sub: string) { this.banner = { title, sub, t: 0 }; }
   killFeed(killer: Unit, victim: Unit) {
     const good = killer.team === 0;
-    const who = (u: Unit) => (u.isPlayer ? this.game.app.save.data.settings.callsign : u.def.short);
-    this.kills.push({ text: `${who(killer)} ▸ ${victim.isPlayer ? 'YOU' : victim.def.short}`, t: 0, good });
+    this.kills.push({ text: `${feedName(killer)} ▸ ${victim.isPlayer ? 'YOU' : feedName(victim)}`, t: 0, good });
     if (this.kills.length > 4) this.kills.shift();
   }
 

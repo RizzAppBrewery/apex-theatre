@@ -1,4 +1,5 @@
 import type { QualityName } from '../render/engine/Renderer';
+import type { ConquestState } from '../game/conquest';
 
 export interface Settings {
   quality: QualityName;
@@ -34,6 +35,14 @@ export interface Career {
   shipsSunk: number;
   aircraftDowned: number;
   captures: number;
+  /** radar sites and fuel tanks destroyed */
+  structures: number;
+  /** kills by artillery, FPV and airstrike call-ins */
+  supportKills: number;
+  /** battles won in bad weather */
+  stormWins: number;
+  /** Dynamic Conquest sectors captured */
+  sectorsTaken: number;
   playTime: number;
   medals: string[];
   challengeDay: number;
@@ -56,7 +65,8 @@ export interface SaveData {
   hud: Record<string, Record<string, HudButtonPos>>;
   campaign: Record<string, { stars: number; best: number }>;
   career: Career;
-  conquest: unknown | null;
+  /** Dynamic Conquest campaign in progress (validated by loadConquest) */
+  conquest: ConquestState | null;
   /** boot camp completed at least once */
   tutorialDone: boolean;
 }
@@ -81,7 +91,7 @@ export const defaultSave = (): SaveData => ({
   campaign: {},
   career: {
     sorties: 0, wins: 0, kills: { ground: 0, air: 0, naval: 0 }, deaths: 0, longestKill: 0, bvrRecord: 0, intercepts: 0, apsSaves: 0,
-    shipsSunk: 0, aircraftDowned: 0, captures: 0, playTime: 0, medals: [], challengeDay: 0, challengeProgress: {}, challengesDone: [],
+    shipsSunk: 0, aircraftDowned: 0, captures: 0, structures: 0, supportKills: 0, stormWins: 0, sectorsTaken: 0, playTime: 0, medals: [], challengeDay: 0, challengeProgress: {}, challengesDone: [],
   },
   conquest: null,
   tutorialDone: false,

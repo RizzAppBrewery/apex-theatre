@@ -15,6 +15,8 @@ import type { Skill } from '../sim/ai/AI';
 import type { BattleMode, BattleResult, BattleSetup } from '../game/types';
 import { levelFor, canUnlock, requiredLevel, RANKS, MEDALS, dailyChallenges, today, type Applied } from '../game/progression';
 import { h, seg, rangeRow, toggleRow } from './dom';
+import { conquestScreen } from './conquestScreen';
+import { loadConquest, held, SECTOR_BY_ID, type ConquestOutcome } from '../game/conquest';
 import { fmtTime } from './hud/Hud';
 import type { QualityName } from '../render/engine/Renderer';
 
@@ -24,7 +26,7 @@ const TODS: { v: TimeOfDay; label: string }[] = [
 ];
 const MAX_SCALE: Record<QualityName, number> = { low: 24, medium: 32, high: 36, ultra: 40 };
 
-function topbar(app: App, title: string, back: () => void, extra?: HTMLElement) {
+export function topbar(app: App, title: string, back: () => void, extra?: HTMLElement) {
   const d = app.save.data;
   const lv = levelFor(d.xp);
   return h('div', { class: 'topbar' },
@@ -52,6 +54,7 @@ export function mainMenu(app: App): HTMLElement {
     h('div', { class: 'col grow', style: 'align-items:flex-start;gap:10px;min-height:0' },
       h('div', { class: 'menu-grid' },
         item('Combined Arms Ops', `Hot-swap · ${group}`, 'primary', () => app.setScreen(battleSetup(app, 'ops'))),
+        item('Dynamic Conquest', conquestSub(app), 'primary', () => app.setScreen(conquestScreen(app))),
         item('Boot Camp', d.tutorialDone ? 'Replay the tutorial' : 'Start here · +1,500 CR', d.tutorialDone ? 'alt' : 'sel', () => app.startBattle(bootcampSetup(app))),
         item('Campaign', `${Object.values(d.campaign).filter((c) => c.stars > 0).length}/${MISSIONS.length} missions`, '', () => app.setScreen(campaignScreen(app))),
         item('Skirmish', 'Custom battle', '', () => app.setScreen(battleSetup(app, 'skirmish'))),
@@ -403,7 +406,8 @@ export function careerScreen(app: App): HTMLElement {
         kv('Ground kills', String(c.kills.ground)), kv('Aircraft downed', String(c.kills.air)), kv('Ships sunk', String(c.kills.naval)),
         kv('Deaths', String(c.deaths)), kv('Longest kill', `${(c.longestKill / 1000).toFixed(2)} km`), kv('BVR record', `${(c.bvrRecord / 1000).toFixed(1)} km`),
         kv('Missiles intercepted', String(c.intercepts)), kv('APS saves', String(c.apsSaves)), kv('Objectives captured', String(c.captures)),
-        kv('Time in combat', fmtTime(c.playTime))),
+        kv('Installations destroyed', String(c.structures)), kv('Call-in kills', String(c.supportKills)), kv('Storm victories', String(c.stormWins)),
+        kv('Conquest sectors taken', String(c.sectorsTaken)), kv('Time in combat', fmtTime(c.playTime))),
       h('div', { class: 'panel col' },
         h('div', { class: 'label' }, `Medals · ${c.medals.length}/${MEDALS.length}`),
         h('div', { class: 'medals' }, MEDALS.map((m) => h('div', { class: `medal ${c.medals.includes(m.id) ? 'on' : ''}` }, h('b', null, m.name), h('small', null, m.desc))))),
@@ -417,20 +421,27 @@ export function careerScreen(app: App): HTMLElement {
 }
 
 // ===================================================================== debrief
-export function debriefScreen(app: App, r: BattleResult, a: Applied): HTMLElement {
+function conquestSub(app: App) {
+  const st = loadConquest(app.save.data.conquest);
+  if (!st) return 'Six-sector theatre · new campaign';
+  if (st.done !== null) return st.done === 0 ? 'Theatre liberated' : 'Campaign lost';
+  return `Turn ${st.turn} · ${held(st, 0)}/6 sectors${st.pending ? ' · UNDER ATTACK' : ''}`;
+}
+
+export function debriefScreen(app: App, r: BattleResult, a: Applied, cq?: ConquestOutcome): HTMLElement {
   const title = r.outcome === 'victory' ? 'VICTORY' : r.outcome === 'defeat' ? 'DEFEAT' : r.outcome === 'draw' ? 'STALEMATE' : 'WITHDRAWN';
   const color = r.outcome === 'victory' ? 'var(--green)' : r.outcome === 'defeat' ? 'var(--red)' : 'var(--amber)';
   const kv = (k: string, v: string) => h('div', { class: 'kv' }, h('span', null, k), h('span', { class: 'num' }, v));
   const replay = () => app.startBattle({ ...r.setup, seed: r.setup.seed + 1 });
   return h('div', { class: 'screen dim' },
     h('div', { class: 'topbar' }, h('b', { style: `font-size:30px;letter-spacing:6px;color:${color}` }, title),
-      h('span', { class: 'chip' }, r.setup.mission ? r.setup.mission.name : `${MAP_BY_ID[r.setup.map].name} · ${r.setup.mode.toUpperCase()}`)),
+      h('span', { class: 'chip' }, r.setup.mission ? r.setup.mission.name : r.setup.sector ? `CONQUEST · ${SECTOR_BY_ID[r.setup.sector].name} · ${r.setup.conquest?.kind === 'defend' ? 'DEFENCE' : 'ASSAULT'}` : `${MAP_BY_ID[r.setup.map].name} · ${r.setup.mode.toUpperCase()}`)),
     h('div', { class: 'row grow scroll', style: 'align-items:flex-start;gap:12px;margin-top:10px;flex-wrap:wrap' },
       h('div', { class: 'panel col', style: 'flex:0 1 300px' },
         h('div', { class: 'label' }, 'Combat record'),
         kv('Ground kills', String(r.kills.ground)), kv('Aircraft downed', String(r.kills.air)), kv('Ships sunk', String(r.kills.naval)),
         kv('Deaths', String(r.deaths)), kv('Longest kill', `${(r.longestKill / 1000).toFixed(2)} km`), kv('Intercepts / APS', `${r.intercepts} / ${r.apsSaves}`),
-        kv('Captures', String(r.captures)), kv('Installations', String(r.structures ?? 0)), kv('Hot-swaps', String(r.swaps)), kv('Battle time', fmtTime(r.time)),
+        kv('Captures', String(r.captures)), kv('Installations', String(r.structures)), kv('Call-in kills', String(r.supportKills)), kv('Hot-swaps', String(r.swaps)), kv('Battle time', fmtTime(r.time)),
         r.setup.mission ? h('div', { class: 'stars big' }, '★'.repeat(r.stars) + '☆'.repeat(3 - r.stars)) : null),
       h('div', { class: 'panel col', style: 'flex:0 1 280px' },
         h('div', { class: 'label' }, 'Rewards'),
@@ -438,9 +449,10 @@ export function debriefScreen(app: App, r: BattleResult, a: Applied): HTMLElemen
         a.rankUp ? h('b', { style: 'color:var(--green)' }, `Promoted to ${a.rankUp}`) : null,
         a.challengesDone.map((c) => h('small', { style: 'color:var(--amber)' }, `Challenge complete: ${c.label} (+${c.reward} CR)`)),
         a.newMedals.map((m) => h('div', { class: 'medal on' }, h('b', null, `🎖 ${m.name}`), h('small', null, m.desc))),
-        r.objectives ? [h('div', { class: 'label' }, 'Objectives'), r.objectives.map((o) => kv(o.label, o.done ? 'DONE' : o.optional ? 'missed' : 'FAILED'))] : null)),
+        r.objectives ? [h('div', { class: 'label' }, 'Objectives'), r.objectives.map((o) => kv(o.label, o.done ? 'DONE' : o.optional ? 'missed' : 'FAILED'))] : null,
+        cq ? [h('div', { class: 'label' }, 'Theatre'), cq.bonus ? kv('Sector bonus', `+${cq.bonus.toLocaleString()} CR`) : null, cq.lines.map((l) => h('small', { style: `color:${cq.won ? 'var(--green)' : 'var(--amber)'}` }, l))] : null)),
     h('div', { class: 'row', style: 'justify-content:flex-end;gap:8px;margin-top:8px' },
-      h('button', { class: 'back', on: { click: replay } }, 'REPLAY'),
-      h('button', { class: 'big-cta', on: { click: () => app.showMenu() } }, 'Continue')));
+      cq || r.setup.mode === 'spectate' ? null : h('button', { class: 'back', on: { click: replay } }, 'REPLAY'),
+      h('button', { class: 'big-cta', on: { click: () => (cq ? app.setScreen(conquestScreen(app, cq)) : app.showMenu()) } }, cq ? 'Theatre map' : 'Continue')));
 }
 

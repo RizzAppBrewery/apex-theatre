@@ -1,11 +1,12 @@
 import * as THREE from 'three';
+import type { EngineKind } from '../audio/engines';
 import { FixedLoop } from '../core/Loop';
 import { clamp, wrapAngle } from '../core/math';
 import { MAP_BY_ID } from '../data/maps';
 import { VEHICLE_BY_ID, type VehicleDef } from '../data/vehicles';
 import { SHELLS, type Domain, type WeaponDef } from '../data/weapons';
 import { World, Missile } from '../sim/world/World';
-import type { Unit, WeaponState, Trackable } from '../sim/world/Unit';
+import type { Unit, WeaponState, Trackable, Team } from '../sim/world/Unit';
 import { AIController } from '../sim/ai/AI';
 import { BattleDirector } from '../sim/ai/BattleDirector';
 import { MissionTracker } from '../sim/missions/missions';
@@ -17,6 +18,7 @@ import { HitCam } from '../render/xray/HitCam';
 import { Input } from '../input/Input';
 import { audio } from '../audio/AudioEngine';
 import { Spectator } from './Spectator';
+import { openingPoints, type PerkId } from './conquest';
 import { Hud } from '../ui/hud/Hud';
 import { BootCamp } from './BootCamp';
 import { launchFromCarrier } from '../sim/vehicles/naval/carrier';
@@ -71,6 +73,9 @@ export class Game {
   private unsub: (() => void)[] = [];
   private rangeTargets: { def: VehicleDef; pos: THREE.Vector3; heading: number; unit: Unit | null; respawn: number; orbit?: number }[] = [];
   private lastRwr = 0;
+  /** latched voice callouts, so each warning speaks once per occurrence */
+  private latch = { pullUp: false, torps: 0, winchester: false, heavyDmg: -1, blueLow: false, redLow: false, weather: 'clear' as string };
+  private ticketStart: [number, number] = [0, 0];
   private time0 = performance.now();
   private flickY = 0;
   /** operator-flown loitering munition (first-person view while set) */
@@ -96,7 +101,7 @@ export class Game {
     }, setup.seed + 5);
     this.stats = {
       setup, outcome: 'quit', kills: { ground: 0, air: 0, naval: 0 }, deaths: 0, credits: 0, xp: 0, stars: 0, time: 0, longestKill: 0, bvr: 0,
-      intercepts: 0, apsSaves: 0, captures: 0, shipsSunk: 0, structures: 0, aircraftDowned: 0, vehiclesUsed: [], swaps: 0,
+      intercepts: 0, apsSaves: 0, captures: 0, shipsSunk: 0, structures: 0, supportKills: 0, storm: false, aircraftDowned: 0, vehiclesUsed: [], swaps: 0,
     };
     this.scene = new BattleScene(app.gfx, this.world);
     this.rig = new CameraRig(this.scene.camera);
@@ -118,6 +123,7 @@ export class Game {
     const wx = this.world.weather;
     if (range) { wx.dynamic = false; wx.set('clear', 0); }
     else if (setup.weather && setup.weather !== 'dynamic') { wx.dynamic = false; wx.set(setup.weather, 0); }
+    if (setup.conquest) this.applyConquestPerks(setup.conquest);
     if (range) { this.setupRange(); for (const u of Object.values(this.group)) if (u) u.holdFire = true; this.world.support.aiEnabled = false; }
     else this.director!.deploy();
     const first = this.group[setup.start] ?? Object.values(this.group)[0];
@@ -135,10 +141,27 @@ export class Game {
     if (setup.mode === 'bootcamp') this.bootcamp = new BootCamp(this, !!this.group.naval);
   }
 
+  /** Dynamic Conquest: the defender starts dug in on its half of the objectives, and each side's sector perks apply. */
+  private applyConquestPerks(c: NonNullable<BattleSetup['conquest']>) {
+    const w = this.world;
+    const sp0 = w.map.spawns[0].ground ?? w.map.spawns[0].naval!, sp1 = w.map.spawns[1].ground ?? w.map.spawns[1].naval!;
+    const own = openingPoints(w.points, [sp0, sp1], c.kind === 'defend' ? 0 : 1);
+    w.points.forEach((p, i) => { const o = own[i]; if (o !== -1) { p.owner = o; p.progress = o === 0 ? 1 : -1; } });
+    for (const [team, perks] of [[0, c.perks], [1, c.enemyPerks]] as [Team, PerkId[]][]) {
+      const sup = w.support;
+      if (perks.includes('command')) sup.score[team] += 150;
+      if (perks.includes('radar')) w.awacsUntil[team] = 30;
+      if (perks.includes('artillery')) sup.cooldownMul[team].barrage = 0.6;
+      if (perks.includes('airfield')) { sup.cooldownMul[team].strike = 0.6; sup.cooldownMul[team].fpv = 0.6; }
+    }
+    this.pushFeed(c.kind === 'attack' ? 'Conquest: seize the objectives. The enemy holds the near side.' : 'Conquest: counter-attack inbound. Hold the objectives.', c.kind === 'attack' ? 'info' : 'warn');
+    audio.voice(c.kind === 'attack' ? 'Sector assault. Take the objectives' : 'Counter-attack inbound. Hold the line', 1);
+  }
+
   private spawnGroupUnit(dom: Domain, def: VehicleDef): Unit | null {
     if (this.director) {
       const u = this.director.spawnUnit(0, dom, def, true);
-      if (u) u.camo = this.app.save.data.camo[def.id] ?? u.camo;
+      if (u) { u.camo = this.app.save.data.camo[def.id] ?? u.camo; u.hull = this.app.save.data.settings.hullNumber; }
       const carrier = def.air?.carrier ? this.world.carrierFor(0) : null;
       if (u && carrier && u.cat < 0) launchFromCarrier(u, carrier);
       return u;
@@ -178,6 +201,9 @@ export class Game {
     }
     this.player = u;
     u.isPlayer = true;
+    const s = this.app.save.data.settings;
+    u.callsign = `${s.callsign} ${s.hullNumber}`;
+    u.hull = s.hullNumber;
     u.playerControlled = true;
     u.ai = null;
     this.world.player = u;
@@ -357,7 +383,7 @@ export class Game {
       b.on('kill', ({ victim, killer, cause }) => this.onKill(victim, killer, cause)),
       b.on('intercept', ({ unit, team }) => {
         if (unit && unit === this.player) { this.stats.intercepts++; this.hud.flashText('INTERCEPT', '#4adede'); audio.voice('Splash', 3); }
-        else if (team === 0 && this.player?.domain === 'naval') this.stats.intercepts += 0; // fleet intercepts tracked by missions
+        else if (team === 0 && unit && unit.domain === 'naval' && near(unit.pos, 6000)) audio.voice('Fleet intercept', 4);
       }),
       b.on('aps', ({ unit }) => {
         if (unit === this.player) { this.stats.apsSaves++; this.hud.flashText('APS INTERCEPT', '#b8f04a'); audio.voice('Active protection engaged', 2); this.app.haptic('medium'); }
@@ -389,8 +415,20 @@ export class Game {
 
   private onKill(victim: Unit, killer: Unit | null, cause: string) {
     const p = this.player;
+    // a laser-guided airstrike the player called in counts as the player's kill (only the player calls them for blue)
+    const strike = !!(p && killer && killer.scripted && killer.team === p.team && victim.team !== p.team && this.setup.mode !== 'spectate');
+    if (strike) {
+      this.stats.kills[victim.domain]++;
+      this.stats.supportKills++;
+      if (victim.domain === 'naval') this.stats.shipsSunk++;
+      const base = Math.round(80 + victim.def.cost / 60);
+      this.award(base, Math.round(base * 0.6), `${victim.def.short} destroyed · airstrike`);
+      audio.voice('Good hits, target destroyed', 1.5);
+      this.app.haptic('success');
+    }
     if (killer && killer === p && victim.team !== p.team) {
       this.stats.kills[victim.domain]++;
+      if (cause === 'Switchblade 600' || cause === 'M982 Excalibur 155mm') this.stats.supportKills++;
       if (victim.domain === 'naval') this.stats.shipsSunk++;
       if (victim.domain === 'air') this.stats.aircraftDowned++;
       const d = killer.pos.distanceTo(victim.pos);
@@ -691,6 +729,7 @@ export class Game {
     if (detonate && m.alive) this.world.support.detonateFpv(m);
     this.fpv = null;
     this.fpvLost = 0.9;
+    if (this.player) audio.setEngine(engineFor(this.player));
     const p = this.player;
     if (p) {
       this.rig.reset(p);
@@ -719,6 +758,7 @@ export class Game {
         if (!m) { this.app.toast('Launcher busy'); return; }
         this.fpvSaved = { yaw: this.rig.yaw, pitch: this.rig.pitch };
         this.fpv = m;
+        audio.setEngine('fpv');
         this.fpvLost = 0;
         this.rig.zoom = 0;
         this.rig.pitch = 0.18;
@@ -867,7 +907,9 @@ export class Game {
         }
       } else if (r.laser <= 0) this.lwrLatch = false;
       if (p.fire > 0 && p.fire < dt * 1.5) audio.voice('Fire on board', 3);
+      this.callouts(p);
     }
+    this.battleCallouts();
     if (p && !p.alive) {
       this.deadTimer += dt;
       if (this.deadTimer > 2.5 && !this.respawnOpen && !this.ended) {
@@ -878,8 +920,69 @@ export class Game {
     this.checkEnd();
   }
 
+  /** Crew callouts about the player's own vehicle: terrain, torpedoes, ammunition, damage. */
+  private callouts(p: Unit) {
+    const L = this.latch, w = this.world;
+    // ground proximity for fixed-wing: sinking fast and low
+    if (p.domain === 'air' && !p.def.air?.heli) {
+      const agl = p.pos.y - w.terrain.surfaceAt(p.pos.x, p.pos.z);
+      if (!L.pullUp && agl < 150 && p.vel.y < -25) { L.pullUp = true; audio.voice('Pull up, pull up', 1.5); this.app.haptic('warning'); this.hud.flashText('PULL UP', '#ff3b4e'); }
+      else if (L.pullUp && (agl > 250 || p.vel.y > 0)) L.pullUp = false;
+    }
+    // torpedoes homing on our ship or submarine
+    if (p.domain === 'naval') {
+      let n = 0;
+      const ms = w.missiles;
+      for (let i = 0; i < ms.count; i++) { const m = ms.items[i]; if (m.alive && m.spec.torpedo && m.target === p) n++; }
+      if (n > L.torps) { audio.voice('Torpedo in the water', 2); this.app.haptic('heavy'); this.hud.flashText('TORPEDO', '#ff3b4e'); }
+      L.torps = n;
+    }
+    // every weapon dry
+    const dry = p.weapons.length > 0 && p.weapons.every((x) => x.ammo <= 0);
+    if (dry && !L.winchester) { L.winchester = true; audio.voice('Winchester, out of ammunition', 2); this.app.haptic('warning'); }
+    else if (!dry) L.winchester = false;
+    // heavy damage, once per vehicle
+    if (p.hp < p.def.hp * 0.3 && L.heavyDmg !== p.id) { L.heavyDmg = p.id; audio.voice('Heavy damage, consider a swap', 3); this.app.haptic('heavy'); }
+  }
+
+  /** Battle-level callouts: weather fronts and how the ticket war is going. */
+  private battleCallouts() {
+    const L = this.latch, w = this.world;
+    const wx = w.weather.state;
+    if (wx !== L.weather) {
+      if (w.time > 2 && this.setup.mode !== 'range') audio.voice(wx === 'clear' ? 'Weather clearing' : 'Weather front moving in, visibility dropping', 4);
+      L.weather = wx;
+    }
+    const d = this.director;
+    if (!d || this.setup.mode === 'spectate') return;
+    if (!this.ticketStart[0]) this.ticketStart = [d.tickets[0], d.tickets[1]];
+    if (!L.blueLow && d.tickets[0] < this.ticketStart[0] * 0.2) { L.blueLow = true; audio.voice('Reinforcements running low', 3); this.app.haptic('warning'); }
+    if (!L.redLow && d.tickets[1] < this.ticketStart[1] * 0.2) { L.redLow = true; audio.voice('Enemy forces are breaking', 3); this.app.haptic('success'); }
+  }
+
+  /** The three closest other vehicles you could hear from the camera, nearest first. */
+  private nearbyEngines() {
+    const cam = this.scene.camera.position, p = this.player;
+    const list = this.nearList;
+    list.length = 0;
+    if (!this.paused && !(p && p.alive && p.depth > 8)) {
+      for (const u of this.world.units) {
+        if (!u.alive || u === p) continue;
+        const reach = u.domain === 'air' ? (u.def.air?.heli ? 900 : 1800) : u.domain === 'naval' ? (u.def.cls === 'submarine' ? 60 : 700) : 350;
+        const d2 = u.pos.distanceToSquared(cam);
+        if (d2 > reach * reach) continue;
+        const thr = u.domain === 'air' ? (u.def.air?.heli ? 0.6 : u.throttle) : Math.min(1, Math.abs(u.speed) / Math.max(1, u.def.maxSpeed));
+        list.push({ id: u.id, kind: engineFor(u), pos: u.pos, throttle: thr, speed: Math.abs(u.speed), d2 });
+      }
+      list.sort((a, b) => a.d2 - b.d2);
+    }
+    audio.nearEngines(list);
+  }
+  private nearList: { id: number; kind: EngineKind; pos: THREE.Vector3; throttle: number; speed: number; d2: number }[] = [];
+
   private checkEnd() {
     if (this.ended) return;
+    if (!this.stats.storm && this.world.weather.state !== 'clear') this.stats.storm = true;
     let outcome: BattleResult['outcome'] | null = null;
     if (this.mission) {
       if (this.mission.result === 'won') outcome = 'victory';
@@ -987,10 +1090,12 @@ export class Game {
     this.lockFlash = Math.max(0, this.lockFlash - real);
     // audio
     audio.setListener(this.scene.camera.position, this.scene.camera);
-    if (p && p.alive) audio.updateEngine(p.domain === 'naval' ? Math.abs(TELEGRAPH[this.telegraph]) : p.domain === 'air' ? (p.def.air?.heli ? 0.6 + Math.abs(p.controls.collective) * 0.3 : p.throttle) : Math.abs(p.controls.throttle), p.controls.afterburner, Math.abs(p.speed));
+    if (this.fpv) audio.updateEngine(1, false, this.fpv.vel.length());
+    else if (p && p.alive) audio.updateEngine(p.domain === 'naval' ? Math.abs(TELEGRAPH[this.telegraph]) : p.domain === 'air' ? (p.def.air?.heli ? 0.6 + Math.abs(p.controls.collective) * 0.3 : p.throttle) : Math.abs(p.controls.throttle), p.controls.afterburner, Math.abs(p.speed));
     else audio.updateEngine(0, false, 0);
     audio.musicUpdate(this.intensity(), real);
     audio.jamStatic(p && p.alive && !this.paused && (p.def.radar > 0 || p.domain === 'air') ? p.jammed : 0);
+    this.nearbyEngines();
     const wx = this.world.weather;
     const under = !!(p && p.alive && p.depth > 8);
     audio.ambience(this.paused || under ? 0 : wx.cur.rain, this.paused || under ? 0 : Math.min(1, Math.max(0, wx.cur.wind - 3) / 15), this.world.time);
@@ -1061,9 +1166,17 @@ export class Game {
 
 function near(a: THREE.Vector3, b: THREE.Vector3, r: number) { return a.distanceToSquared(b) < r * r; }
 
-export function engineFor(u: Unit): 'turbine' | 'diesel' | 'jet' | 'rotor' | 'ship' | 'boat' {
-  if (u.domain === 'air') return u.def.air?.heli ? 'rotor' : 'jet';
-  if (u.domain === 'naval') return u.def.dims[2] < 40 ? 'boat' : 'ship';
+/** Which propulsion synth a vehicle gets: by class first, then by size and drive. */
+export function engineFor(u: Unit): EngineKind {
+  const c = u.def.cls;
+  if (u.domain === 'air') return u.def.air?.heli ? 'rotor' : c === 'drone' ? 'prop' : 'jet';
+  if (u.domain === 'naval') {
+    if (c === 'submarine') return 'sub';
+    if (c === 'carrier') return 'carrier';
+    if (c === 'assaultboat') return 'waterjet';
+    return u.def.dims[2] < 40 ? 'boat' : 'ship';
+  }
+  // the Abrams family runs a gas turbine; everything else on tracks or wheels is a diesel
   return u.def.id.startsWith('m1') ? 'turbine' : 'diesel';
 }
 

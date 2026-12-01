@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { buildEngine, stopEngine, type EngineKind, type EngineSynth } from './engines';
 
 type Shot = 'tankgun' | 'auto' | 'gau8' | 'vulcan' | 'navalgun' | 'mg' | 'missile' | 'bomb' | 'ciws';
 const SPEED_OF_SOUND = 343;
@@ -17,7 +18,8 @@ export class AudioEngine {
   private brown!: AudioBuffer;
   private listener = new THREE.Vector3();
   private fwd = new THREE.Vector3();
-  private engine: { kind: string; nodes: AudioNode[]; gain: GainNode; set: (throttle: number, ab: boolean, speed: number) => void } | null = null;
+  private engine: EngineSynth | null = null;
+  private near = new Map<number, { synth: EngineSynth; pan: PannerNode }>();
   private loops = new Map<number, { g: GainNode; src: AudioScheduledSourceNode[]; last: number }>();
   private tone: { osc: OscillatorNode; g: GainNode; lfo: OscillatorNode; lg: GainNode } | null = null;
   volumes = { master: 0.8, sfx: 1, music: 0.5, muted: false };
@@ -379,65 +381,40 @@ export class AudioEngine {
   }
 
   /** Engine synth for the player's vehicle. */
-  setEngine(kind: 'turbine' | 'diesel' | 'jet' | 'rotor' | 'ship' | 'boat' | null) {
+  setEngine(kind: EngineKind | null) {
+    if (!this.ctx) return;
+    if (this.engine && this.engine.kind === kind) return;
+    if (this.engine) { stopEngine(this.ctx, this.engine); this.engine = null; }
+    if (!kind) return;
+    this.engine = buildEngine(this.ctx, kind, this.sfx, { white: this.noise!, brown: this.brown! });
+  }
+
+  /**
+   * Engines of the nearest other vehicles, through panners so they pass by in stereo with distance falloff.
+   * `list` is nearest-first; up to three voices are kept, re-used while the same unit stays in the list.
+   */
+  nearEngines(list: { id: number; kind: EngineKind; pos: THREE.Vector3; throttle: number; speed: number }[]) {
     if (!this.ctx) return;
     const ctx = this.ctx;
-    if (this.engine && this.engine.kind === kind) return;
-    if (this.engine) { const e = this.engine; e.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.1); setTimeout(() => e.nodes.forEach((n: any) => n.stop?.()), 500); this.engine = null; }
-    if (!kind) return;
-    const g = ctx.createGain(); g.gain.value = 0; g.connect(this.sfx);
-    const nodes: AudioNode[] = [];
-    let set: (t: number, ab: boolean, s: number) => void;
-    if (kind === 'turbine' || kind === 'jet') {
-      const n = this.noiseSrc(); const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 0.6;
-      const whine = ctx.createOscillator(); whine.type = 'sine'; const wg = ctx.createGain(); wg.gain.value = kind === 'turbine' ? 0.08 : 0.03;
-      const rum = this.noiseSrc(true); const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 160; const rg = ctx.createGain(); rg.gain.value = 0.5;
-      n.connect(bp).connect(g); whine.connect(wg).connect(g); rum.connect(lp).connect(rg).connect(g);
-      n.start(); whine.start(); rum.start();
-      nodes.push(n, whine, rum);
-      set = (t, ab, s) => {
-        const c = ctx.currentTime;
-        bp.frequency.setTargetAtTime(kind === 'jet' ? 500 + t * 1400 : 900 + t * 1800 + s * 30, c, 0.15);
-        whine.frequency.setTargetAtTime(kind === 'jet' ? 2200 + t * 1800 : 3200 + t * 1500, c, 0.2);
-        rg.gain.setTargetAtTime(ab ? 1.6 : 0.4 + t * 0.4, c, 0.1);
-        g.gain.setTargetAtTime(kind === 'jet' ? 0.25 + t * 0.3 + (ab ? 0.3 : 0) : 0.18 + t * 0.2, c, 0.1);
-      };
-    } else if (kind === 'diesel' || kind === 'boat') {
-      const o = ctx.createOscillator(); o.type = 'sawtooth';
-      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 320;
-      const lfo = ctx.createOscillator(); lfo.frequency.value = 7; const lg = ctx.createGain(); lg.gain.value = 0.25;
-      const amp = ctx.createGain(); amp.gain.value = 0.6;
-      lfo.connect(lg).connect(amp.gain);
-      o.connect(lp).connect(amp).connect(g);
-      const n = this.noiseSrc(true); const ng = ctx.createGain(); ng.gain.value = 0.35; n.connect(ng).connect(g);
-      o.start(); lfo.start(); n.start();
-      nodes.push(o, lfo, n);
-      set = (t, _ab, s) => {
-        const c = ctx.currentTime;
-        o.frequency.setTargetAtTime(32 + t * 38 + s * 0.6, c, 0.2);
-        lfo.frequency.setTargetAtTime(6 + t * 10, c, 0.2);
-        lp.frequency.setTargetAtTime(250 + t * 500, c, 0.2);
-        g.gain.setTargetAtTime(0.18 + t * 0.2, c, 0.1);
-      };
-    } else if (kind === 'rotor') {
-      const n = this.noiseSrc(true); const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 500;
-      const amp = ctx.createGain(); amp.gain.value = 0.3;
-      const slap = ctx.createOscillator(); slap.type = 'square'; slap.frequency.value = 19; const sg = ctx.createGain(); sg.gain.value = 0.7;
-      slap.connect(sg).connect(amp.gain);
-      n.connect(lp).connect(amp).connect(g);
-      const turb = ctx.createOscillator(); turb.type = 'sine'; turb.frequency.value = 2600; const tg = ctx.createGain(); tg.gain.value = 0.03; turb.connect(tg).connect(g);
-      n.start(); slap.start(); turb.start();
-      nodes.push(n, slap, turb);
-      set = (t) => { const c = ctx.currentTime; slap.frequency.setTargetAtTime(17 + t * 4, c, 0.3); g.gain.setTargetAtTime(0.45 + t * 0.2, c, 0.1); };
-    } else {
-      const n = this.noiseSrc(true); const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 220;
-      const hum = ctx.createOscillator(); hum.type = 'sine'; hum.frequency.value = 58; const hg = ctx.createGain(); hg.gain.value = 0.15;
-      n.connect(lp).connect(g); hum.connect(hg).connect(g);
-      n.start(); hum.start();
-      nodes.push(n, hum);
-      set = (t) => { const c = ctx.currentTime; lp.frequency.setTargetAtTime(180 + t * 300, c, 0.3); g.gain.setTargetAtTime(0.2 + t * 0.15, c, 0.2); };
+    const keep = new Set(list.slice(0, 3).map((x) => x.id));
+    for (const [id, v] of this.near) if (!keep.has(id)) { stopEngine(ctx, v.synth, 0.25); this.near.delete(id); }
+    for (const x of list.slice(0, 3)) {
+      let v = this.near.get(x.id);
+      if (!v || v.synth.kind !== x.kind) {
+        if (v) stopEngine(ctx, v.synth, 0.1);
+        const p = ctx.createPanner();
+        p.panningModel = 'equalpower'; p.distanceModel = 'inverse';
+        p.refDistance = x.kind === 'jet' ? 120 : x.kind === 'carrier' || x.kind === 'ship' ? 80 : 25;
+        p.rolloffFactor = 1.4; p.maxDistance = 6000;
+        const trim = ctx.createGain(); trim.gain.value = 0.55;
+        p.connect(trim).connect(this.sfx);
+        v = { synth: buildEngine(ctx, x.kind, p, { white: this.noise!, brown: this.brown! }), pan: p };
+        this.near.set(x.id, v);
+      }
+      const t = ctx.currentTime;
+      v.pan.positionX.setTargetAtTime(x.pos.x, t, 0.05); v.pan.positionY.setTargetAtTime(x.pos.y, t, 0.05); v.pan.positionZ.setTargetAtTime(x.pos.z, t, 0.05);
+      v.synth.set(Math.max(0, Math.min(1, x.throttle)), false, x.speed);
     }
-    this.engine = { kind, nodes, gain: g, set };
   }
   updateEngine(throttle: number, ab: boolean, speed: number) { this.engine?.set(Math.max(0, Math.min(1, Math.abs(throttle))), ab, speed); }
 
@@ -490,6 +467,7 @@ export class AudioEngine {
 
   stopAll() {
     this.setEngine(null);
+    this.nearEngines([]);
     this.warn(null);
     if (this.ctx) for (const l of this.loops.values()) l.src.forEach((s) => { try { s.stop(); } catch { /* */ } });
     this.loops.clear();

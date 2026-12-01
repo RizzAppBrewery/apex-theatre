@@ -1,6 +1,7 @@
 import type { Domain } from '../data/weapons';
 import type { TimeOfDay } from '../data/maps';
 import type { WeatherKind } from '../sim/world/Weather';
+import type { PerkId } from './conquest';
 import type { Skill } from '../sim/ai/AI';
 import type { MissionDef } from '../sim/missions/missions';
 import type { GfxCore } from '../render/engine/Renderer';
@@ -26,8 +27,10 @@ export interface BattleSetup {
   mission?: MissionDef;
   /** pinned weather front, or dynamic fronts (default) */
   weather?: WeatherKind | 'dynamic';
-  /** conquest sector id (Expansion phase 5) */
+  /** conquest sector id */
   sector?: string;
+  /** Dynamic Conquest battle: attack or defence, and the sector perks each side brings */
+  conquest?: { kind: 'attack' | 'defend'; perks: PerkId[]; enemyPerks: PerkId[]; turn: number };
 }
 
 export interface BattleResult {
@@ -47,6 +50,10 @@ export interface BattleResult {
   shipsSunk: number;
   /** radar sites and fuel tanks the player destroyed */
   structures: number;
+  /** kills by the player's call-ins: artillery, FPV drones and laser airstrikes */
+  supportKills: number;
+  /** the battle was fought (at least partly) in a squall, sandstorm or blizzard */
+  storm: boolean;
   aircraftDowned: number;
   vehiclesUsed: string[];
   swaps: number;

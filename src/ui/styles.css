@@ -183,3 +183,32 @@ input.txt { width: 140px; text-transform: uppercase; user-select: text; -webkit-
 
 /* kill cam: only the trigger stays (it skips); everything else steps aside for the shot */
 #hud.killcam .hud-top-right, #hud.killcam .btn:not([data-id="fire"]), #hud.killcam .slider { opacity: 0; pointer-events: none; transition: opacity .25s; }
+
+/* ---------------------------------------------------------------- Dynamic Conquest strategic map */
+.cq-wrap { gap: 10px; margin-top: 8px; min-height: 0; align-items: stretch; }
+.cq-left { flex: 1 1 auto; min-width: 0; gap: 8px; min-height: 0; }
+.cq-map { position: relative; flex: 1 1 auto; min-height: 150px; background: radial-gradient(ellipse at 50% 50%, rgba(79,179,255,0.06), rgba(5,8,10,0.4)); border: 1px solid var(--line); border-radius: 6px; }
+.cq-links { position: absolute; inset: 0; width: 100%; height: 100%; }
+.cq-links line { vector-effect: non-scaling-stroke; stroke-width: 2px; }
+.cq-links line.blue { stroke: rgba(79,179,255,0.55); }
+.cq-links line.red { stroke: rgba(255,59,78,0.45); }
+.cq-links line.front { stroke: var(--amber); stroke-dasharray: 6 5; }
+.cq-node { position: absolute; transform: translate(-50%, -50%); min-width: 96px; min-height: 52px; padding: 4px 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  background: #0b1117; border: 2px solid var(--line); border-radius: 6px; color: var(--text); text-align: center; }
+.cq-node b { font-size: 12px; letter-spacing: 0.5px; white-space: nowrap; }
+.cq-node small { font-size: 10px; color: var(--muted); white-space: nowrap; }
+.cq-node .cq-icon { font-size: 13px; line-height: 1; }
+.cq-node.blue { border-color: rgba(79,179,255,0.8); }
+.cq-node.red { border-color: rgba(255,59,78,0.75); }
+.cq-node.hq { box-shadow: 0 0 0 2px rgba(255,255,255,0.08) inset; }
+.cq-node.target { animation: hint-pulse 1.4s ease-in-out infinite; }
+.cq-node.threat { border-color: var(--amber); animation: hint-pulse 0.9s ease-in-out infinite; }
+.cq-node.threat small { color: var(--amber); }
+.cq-node.sel { background: #10291b; outline: 2px solid var(--green); }
+.cq-side { flex: 0 0 240px; gap: 6px; overflow-y: auto; }
+.cq-status { gap: 12px; flex: 0 0 auto; align-items: center; padding: 8px 12px; }
+.cq-status .cq-str { flex: 1 1 0; min-width: 0; }
+.cq-str { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; }
+.cq-str .bar { height: 6px; background: rgba(255,255,255,0.08); border-radius: 3px; overflow: hidden; }
+.cq-str .bar i { display: block; height: 100%; }
+.cq-report { gap: 2px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }

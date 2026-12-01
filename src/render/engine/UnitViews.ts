@@ -2,12 +2,17 @@ import * as THREE from 'three';
 import type { Unit } from '../../sim/world/Unit';
 import type { World } from '../../sim/world/World';
 import { getModel, type ModelAsset } from '../models';
+import { makeMarking } from './Markings';
 
 export interface UnitView {
   unit: Unit;
   asset: ModelAsset;
   root: THREE.Group;
   hull: THREE.Mesh;
+  /** painted hull / tail number */
+  marking?: THREE.Mesh;
+  /** the number the marking shows ('' = none tried yet) */
+  markText?: string;
   turret?: THREE.Group;
   gun?: THREE.Group;
   rotor?: THREE.Group;
@@ -115,10 +120,21 @@ export class UnitViews {
     return v;
   }
 
+  private paint(v: UnitView, text: string) {
+    v.markText = text;
+    if (v.marking) { v.root.remove(v.marking); v.marking.geometry.dispose(); v.marking = undefined; }
+    const m = makeMarking(v.unit.def, v.asset.hull, text);
+    if (!m) return;
+    m.visible = !this.thermal;
+    v.root.add(m);
+    v.marking = m;
+  }
+
   setThermal(on: boolean) {
     this.thermal = on;
     for (const v of this.views.values()) for (const m of v.meshes) m.material = on ? this.thermalMat : m.userData.glass ? this.glassMat : v.wreck ? this.charMat : this.vehicleMat;
     for (const im of this.inst.values()) im.material = on ? this.thermalMat : this.vehicleMat;
+    for (const v of this.views.values()) if (v.marking) v.marking.visible = !on && !v.wreck;
     this.flameMat.uniforms.uThermal.value = on ? 1 : 0;
   }
 
@@ -168,6 +184,8 @@ export class UnitViews {
       if (near) {
         if (!v) v = this.makeView(u);
         v.root.visible = u.id !== this.hideId;
+        // painted number: the player's own, and pennants on ships big enough to read them (added on hot-swap too)
+        if (u.hull && v.markText !== u.hull && !v.wreck && (u.isPlayer || (u.domain === 'naval' && u.def.dims[2] >= 40))) this.paint(v, u.hull);
         v.root.position.copy(this._p);
         v.root.quaternion.copy(this._q);
         const ty = u.prevTurretYaw + (u.turretYaw - u.prevTurretYaw) * alpha;
@@ -195,6 +213,7 @@ export class UnitViews {
         this.flameMat.uniforms.uAB.value = 1;
         if (!u.alive && !v.wreck) {
           v.wreck = true;
+          if (v.marking) v.marking.visible = false;
           if (!this.thermal) for (const m of v.meshes) m.material = this.charMat;
           if (v.turret && u.domain === 'ground' && (u as any).deathCause === 'Ammunition detonation') {
             // turret toss
@@ -223,7 +242,7 @@ export class UnitViews {
     }
     // drop views for removed units
     for (const [id, v] of this.views) {
-      if (!alive.has(id)) { this.group.remove(v.root); this.views.delete(id); }
+      if (!alive.has(id)) { this.group.remove(v.root); v.marking?.geometry.dispose(); this.views.delete(id); }
     }
   }
 
@@ -238,7 +257,7 @@ export class UnitViews {
   }
 
   clear() {
-    for (const v of this.views.values()) this.group.remove(v.root);
+    for (const v of this.views.values()) { this.group.remove(v.root); v.marking?.geometry.dispose(); }
     this.views.clear();
     for (const im of this.inst.values()) { this.group.remove(im); im.dispose(); }
     this.inst.clear();

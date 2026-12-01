@@ -127,7 +127,7 @@ async function overlaps(page) {
     // aim drag on the right side turns the camera
     const yaw0 = await page.evaluate(() => __apex.game.rig.yaw);
     await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [tp(560, 180, 2)] });
-    for (let i = 1; i <= 6; i++) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [tp(560 + i * 15, 180, 2)] });
+    for (let i = 1; i <= 12; i++) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [tp(500 + i * 15, 180, 2)] });
     await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await page.waitForTimeout(600);
     const yaw1 = await page.evaluate(() => __apex.game.rig.yaw);
@@ -570,6 +570,93 @@ async function overlaps(page) {
     ok('spectator: slow motion runs the battle at quarter speed', Math.abs(ts - 0.25) < 1e-6, String(ts));
     const ov = await overlaps(page);
     ok('spectator: controls do not overlap at 844×390', ov.n >= 7 && !ov.bad.length && !ov.off.length && !ov.small.length, JSON.stringify(ov));
+    await page.close();
+  }
+
+  // ---------------------------------------------------------------- 5f. Dynamic Conquest: map, attack, flip, resume
+  {
+    const page = await newPage(915, 412);
+    await page.goto(BASE);
+    await page.waitForSelector('.menu-grid');
+    await page.evaluate(() => { __apex.save.data.conquest = null; __apex.save.save(); });
+    await page.getByText('Dynamic Conquest', { exact: false }).first().click();
+    await page.getByText('Begin campaign', { exact: true }).click();
+    await page.waitForSelector('.cq-node');
+    const nodes = await page.evaluate(() => [...document.querySelectorAll('.cq-node')].map((n) => ({ id: n.dataset.id, cls: n.className })));
+    ok('conquest: six sectors, we hold only Kestrel FOB', nodes.length === 6 && nodes.filter((n) => n.cls.includes('blue')).map((n) => n.id).join() === 'kestrel', JSON.stringify(nodes.map((n) => n.id)));
+    ok('conquest: the two bordering sectors are open to attack', nodes.filter((n) => n.cls.includes('target')).length === 2);
+    await page.screenshot({ path: `${OUT}/e2e-conquest-map.png` });
+    await page.locator('.cq-node[data-id="strait"]').click();
+    await page.locator('[data-act="go"]').click();
+    await page.waitForFunction(() => window.__apex && window.__apex.game && window.__apex.game.player, null, { timeout: 60000 });
+    await page.waitForTimeout(1200);
+    const b = await page.evaluate(() => {
+      const g = __apex.game, w = g.world;
+      return { mode: g.setup.mode, sector: g.setup.sector, kind: g.setup.conquest.kind, red: w.points.filter((p) => p.owner === 1).length, n: w.points.length, cmdScore: w.support.score[0] };
+    });
+    ok('conquest: the attack opens on the sector map with the enemy dug in on half the points', b.mode === 'conquest' && b.sector === 'strait' && b.kind === 'attack' && b.red === Math.ceil(b.n / 2), JSON.stringify(b));
+    ok('conquest: Kestrel FOB command perk gives +150 Tactical Score', b.cmdScore >= 150, String(b.cmdScore));
+    await page.screenshot({ path: `${OUT}/e2e-conquest-battle.png` });
+    await page.evaluate(() => __apex.game.finish('victory'));
+    await page.getByText('Theatre map', { exact: true }).waitFor({ timeout: 30000 });
+    const deb = await page.evaluate(() => document.body.innerText);
+    ok('conquest: the debrief reports the capture', /Strait Littoral captured/.test(deb));
+    await page.screenshot({ path: `${OUT}/e2e-conquest-debrief.png` });
+    await page.getByText('Theatre map', { exact: true }).click();
+    await page.waitForSelector('.cq-node');
+    const after = await page.evaluate(() => ({ strait: document.querySelector('.cq-node[data-id="strait"]').className, turn: __apex.save.data.conquest.turn }));
+    ok('conquest: the captured sector turns blue and the turn advances', after.strait.includes('blue') && after.turn === 2, JSON.stringify(after));
+    await page.screenshot({ path: `${OUT}/e2e-conquest-after.png` });
+    // resume: a fresh load restores the campaign from the save
+    await page.reload();
+    await page.waitForSelector('.menu-grid');
+    await page.getByText('Dynamic Conquest', { exact: false }).first().click();
+    await page.waitForSelector('.cq-node');
+    const res = await page.evaluate(() => document.querySelector('.cq-node[data-id="strait"]').className.includes('blue'));
+    ok('conquest: the campaign resumes after a reload', res);
+    const ov = await page.evaluate(() => {
+      const rs = [...document.querySelectorAll('.cq-node, .cq-side button, .cq-status button')].map((e) => ({ id: e.dataset.id || e.textContent, r: e.getBoundingClientRect() }));
+      const bad = [];
+      for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+        const a = rs[i].r, c = rs[j].r;
+        if (a.left < c.right - 1 && c.left < a.right - 1 && a.top < c.bottom - 1 && c.top < a.bottom - 1) bad.push(`${rs[i].id}×${rs[j].id}`);
+      }
+      const off = rs.filter((x) => x.r.left < 0 || x.r.right > innerWidth + 0.5).map((x) => x.id);
+      return { n: rs.length, bad, off };
+    });
+    ok('conquest: sectors and buttons do not overlap at 915×412', ov.n >= 7 && !ov.bad.length && !ov.off.length, JSON.stringify(ov));
+    await page.close();
+  }
+
+  // ---------------------------------------------------------------- 5g. identity: callsigns, hull numbers, callouts
+  {
+    const page = await newPage(915, 412);
+    await startBattle(page, 'Combined Arms Ops');
+    const id = await page.evaluate(() => {
+      const g = __apex.game, w = g.world;
+      const ai = w.units.filter((u) => !u.isPlayer && !u.scripted);
+      return {
+        group: Object.values(g.group).map((u) => u.hull),
+        player: g.player.callsign, hull: g.player.hull,
+        missing: ai.filter((u) => !u.callsign).length,
+        jets: ai.filter((u) => u.domain === 'air').slice(0, 3).map((u) => u.callsign),
+        ships: ai.filter((u) => u.domain === 'naval' && !Object.values(g.group).includes(u)).slice(0, 3).map((u) => `${u.callsign}/${u.hull}`),
+      };
+    });
+    ok('identity: every AI unit has a callsign, ships carry pennant numbers', id.missing === 0 && id.jets.every((c) => /^[A-Z]+ \d-\d$/.test(c)) && id.ships.every((c) => /^[A-Z]+-(\d+)\/\1$/.test(c)), JSON.stringify(id));
+    ok('identity: the player is callsign + hull number, worn by the whole strike group', id.player === 'VIPER 07' && id.hull === '07' && id.group.every((x) => x === '07'), `${id.player} ${id.group}`);
+    const mk = await page.evaluate(() => { const v = __apex.game.scene.units.views.get(__apex.game.player.id); return !!(v && v.marking && v.marking.visible); });
+    ok('identity: the hull number is painted on the player\'s vehicle', mk);
+    const feed = await page.evaluate(() => {
+      const g = __apex.game, w = g.world;
+      const k = w.units.find((u) => u.alive && u.team === 0 && u.domain === 'air' && !u.isPlayer);
+      const v = w.units.find((u) => u.alive && u.team === 1 && u.domain === 'naval');
+      g.hud.killFeed(k, v);
+      return { text: g.hud.kills[g.hud.kills.length - 1].text, k: k.callsign, v: v.callsign };
+    });
+    ok('identity: the kill feed names aircraft by callsign and ships by pennant', feed.text.startsWith(feed.k) && feed.text.endsWith(feed.v.replace(/^[A-Z]+-/, '')), feed.text);
+    const wc = await page.evaluate(() => { const g = __apex.game; g.player.weapons.forEach((x) => (x.ammo = 0)); g.advance(0.2); return g.latch.winchester; });
+    ok('callouts: running dry calls Winchester', wc === true);
     await page.close();
   }
 
