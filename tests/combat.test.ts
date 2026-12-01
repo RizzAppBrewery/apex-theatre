@@ -9,7 +9,6 @@ import { resolveImpact } from '../src/sim/damage/DamageModel';
 import { Rng } from '../src/core/math';
 
 const mkWorld = () => new World(MAP_BY_ID.hormuz, 'noon', 42);
-const noAI = () => {};
 
 describe('damage model', () => {
   it('APFSDS penetrates side armor and damages internal modules via spall', () => {
