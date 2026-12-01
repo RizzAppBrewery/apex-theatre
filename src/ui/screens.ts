@@ -50,7 +50,8 @@ export function mainMenu(app: App): HTMLElement {
         h('span', { class: 'chip' }, h('b', null, lv.name), h('span', { class: 'num' }, ` ${lv.into}/${lv.need}`)))),
     h('div', { class: 'col grow', style: 'align-items:flex-start;gap:10px;min-height:0' },
       h('div', { class: 'menu-grid' },
-        item('Combined Arms Ops', `Hot-swap strike group · ${group}`, 'wide', () => app.setScreen(battleSetup(app, 'ops'))),
+        item('Combined Arms Ops', `Hot-swap · ${group}`, 'primary', () => app.setScreen(battleSetup(app, 'ops'))),
+        item('Boot Camp', d.tutorialDone ? 'Replay the tutorial' : 'Start here · +1,500 CR', d.tutorialDone ? 'alt' : 'sel', () => app.startBattle(bootcampSetup(app))),
         item('Campaign', `${Object.values(d.campaign).filter((c) => c.stars > 0).length}/${MISSIONS.length} missions`, '', () => app.setScreen(campaignScreen(app))),
         item('Skirmish', 'Custom battle', '', () => app.setScreen(battleSetup(app, 'skirmish'))),
         item('Firing Range', 'Practice targets', 'alt', () => app.setScreen(battleSetup(app, 'range'))),
@@ -66,6 +67,15 @@ export function mainMenu(app: App): HTMLElement {
             h('div', { class: 'kv', style: 'border:0;padding:0' }, h('span', null, c.label), h('span', { class: 'num', style: done ? 'color:var(--green)' : '' }, done ? '✓' : `${p}/${c.goal}`)),
             h('div', { class: 'bar' }, h('i', { style: `width:${(p / c.goal) * 100}%` })));
         }))));
+}
+
+/** Boot camp always runs on the littoral range with the player's selected strike group. */
+export function bootcampSetup(app: App): BattleSetup {
+  const sel = app.save.data.selected;
+  return {
+    mode: 'bootcamp', map: 'hormuz', tod: 'noon', seed: 4242, group: { ground: sel.ground, air: sel.air, naval: sel.naval }, start: 'ground',
+    scale: 0, skill: 'recruit', domains: ['ground', 'air', 'naval'], reserve: [0, 0], timeLimit: 0,
+  };
 }
 
 // ===================================================================== battle setup (ops / skirmish / range)

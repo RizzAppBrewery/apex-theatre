@@ -89,7 +89,9 @@ export function applyResult(save: SaveData, r: BattleResult): Applied {
   const c = save.career;
   save.credits += r.credits;
   save.xp += r.xp;
-  if (r.setup.mode !== 'range') c.sorties++;
+  const practice = r.setup.mode === 'range' || r.setup.mode === 'bootcamp';
+  if (r.setup.mode === 'bootcamp' && r.outcome === 'victory') save.tutorialDone = true;
+  if (!practice) c.sorties++;
   if (r.outcome === 'victory') c.wins++;
   c.kills.ground += r.kills.ground;
   c.kills.air += r.kills.air;
@@ -113,7 +115,7 @@ export function applyResult(save: SaveData, r: BattleResult): Applied {
   if (c.challengeDay !== d) { c.challengeDay = d; c.challengeProgress = {}; c.challengesDone = []; }
   const done: ChallengeDef[] = [];
   let bonus = 0;
-  if (r.setup.mode !== 'range') for (const ch of dailyChallenges(d)) {
+  if (!practice) for (const ch of dailyChallenges(d)) {
     if (c.challengesDone.includes(ch.id)) continue;
     c.challengeProgress[ch.id] = (c.challengeProgress[ch.id] ?? 0) + ch.measure(r);
     if (c.challengeProgress[ch.id] >= ch.goal) { c.challengesDone.push(ch.id); done.push(ch); bonus += ch.reward; }

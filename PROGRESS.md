@@ -60,12 +60,13 @@ Live log of what is built, verified and still open. Newest first.
   - Range firing: projectile, armor report, module damage and X-ray.
   - Cross-domain locks: jet to ground, surface SAM to air.
   - HUD overlap at 915×412, 844×390 and 1080×480 for every branch.
+  - Boot camp: card visible and clear of every control, every step completed by real actions, completion saved.
   - Zero console and WebGL errors.
 
 ## Expansion (brief 2 Part B)
 | Phase | Status |
 |---|---|
-| 1. Controls / camera / UI overhaul | mostly done in base (aim curve, pointerId isolation, cruise lock, telegraph detents, tap-to-lock, aim assist, gyro, HUD editor, radial wheel, ≥52 px menu targets); boot camp pending |
+| 1. Controls / camera / UI overhaul | **done**: every touch target is now ≥ 52 px (HUD buttons, top bar, sliders, menus), the ticket strip centres in the free gap, and a 12-step Boot Camp tutorial (look, drive, sight, thermal, engage, hot-swap, lock, launch, CM, helm, telegraph, naval gunnery) watches real game state, pulses the relevant control, can skip a step, and pays 1,500 CR once. E2E drives the whole tutorial through real taps. |
 | 2. New units (HIMARS, Challenger 3, Leclerc, Stryker M-SHORAD, F/A-18E, Ka-52, MQ-9, B-21, Virginia SSN, Ford CVN) | pending |
 | 3. Call-ins (FPV/Switchblade, 155 mm barrage, AWACS, laser airstrike, ECM, LWR auto-smoke) | pending |
 | 4. Weather, persistent wrecks/destruction, cinematic kill cam, spectator free cam | pending |

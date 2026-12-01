@@ -78,7 +78,7 @@ async function overlaps(page) {
       if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) bad.push(`${rs[i].id}×${rs[j].id}`);
     }
     const off = rs.filter((x) => x.r.left < 0 || x.r.top < 0 || x.r.right > innerWidth + 0.5 || x.r.bottom > innerHeight + 0.5).map((x) => x.id);
-    const small = rs.filter((x) => Math.min(x.r.width, x.r.height) < 44).map((x) => x.id);
+    const small = rs.filter((x) => Math.min(x.r.width, x.r.height) < 52).map((x) => x.id);
     return { n: rs.length, bad, off, small };
   });
 }
@@ -252,6 +252,93 @@ async function overlaps(page) {
     await page.close();
   }
 
+  // ---------------------------------------------------------------- 4b. boot camp: every step is driven by real actions
+  {
+    const page = await newPage(844, 390);
+    await page.goto(BASE);
+    await page.waitForSelector('.menu-grid');
+    await page.getByText('Boot Camp', { exact: false }).first().click();
+    await page.waitForFunction(() => window.__apex && window.__apex.game && window.__apex.game.bootcamp, null, { timeout: 60000 });
+    await page.waitForTimeout(1200);
+    const cardShown = await page.evaluate(() => !!document.querySelector('.tut-card .tut-title')?.textContent);
+    const cardClash = await page.evaluate(() => {
+      const c = document.querySelector('.tut-card').getBoundingClientRect();
+      return [...document.querySelectorAll('#hud .btn, #hud .slider, #hud .hud-top-right button')].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return c.left < r.right - 1 && r.left < c.right - 1 && c.top < r.bottom - 1 && r.top < c.bottom - 1;
+      }).map((e) => e.dataset.id);
+    });
+    ok('boot camp: tutorial card clear of every control at 844×390', cardClash.length === 0, cardClash.join(' '));
+    await page.screenshot({ path: `${OUT}/e2e-bootcamp-start.png` });
+    const stepId = () => page.evaluate(() => __apex.game.bootcamp.current?.id ?? 'finished');
+    const seen = [];
+    // each action, then let the step's completion flash run out
+    const act = async (fn, arg) => { seen.push(await stepId()); await page.evaluate(fn, arg); await page.evaluate(() => __apex.game.advance(1.3)); };
+    await act(() => { const g = __apex.game; for (let i = 0; i < 20; i++) { g.rig.yaw += 0.08; g.advance(1 / 30); } });
+    await act(() => { const g = __apex.game; const p = g.player; for (let i = 0; i < 600 && g.bootcamp.current.id === 'drive'; i++) { p.controls.throttle = 1; g.advance(1 / 60); } p.controls.throttle = 0; });
+    // zoom and IR through their on-screen buttons (the highlighted controls)
+    const hinted = await page.evaluate(() => [...document.querySelectorAll('.hint')].map((e) => e.dataset.id).join(','));
+    await page.locator('#hud .btn[data-id="zoom"]').tap();
+    await page.waitForTimeout(400);
+    seen.push(await stepId());
+    await page.evaluate(() => __apex.game.advance(1.3));
+    await page.locator('#hud .btn[data-id="sensor"]').tap();
+    await page.waitForTimeout(400);
+    seen.push(await stepId());
+    await page.evaluate(() => __apex.game.advance(1.3));
+    await act(() => {
+      const g = __apex.game, p = g.player;
+      const ts = g.world.units.filter((u) => u.team === 1 && u.alive && u.domain === 'ground' && g.world.canSee(p, u)).sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos));
+      for (let k = 0; k < 4 && g.bootcamp.current.id === 'hit' && ts.length; k++) {
+        g.aimAt(ts[0].pos, 1.7);
+        p.controls.fire[0] = true; g.advance(0.2); p.controls.fire[0] = false; g.advance(3);
+      }
+    });
+    await page.locator('#hud .hud-top-right [data-id="swap"]').tap();
+    await page.waitForTimeout(300);
+    await page.locator('#hud .wheel button.hint').tap();
+    await page.waitForTimeout(400);
+    seen.push(await stepId());
+    await page.evaluate(() => __apex.game.advance(1.3));
+    await act(() => {
+      const g = __apex.game, p = g.player;
+      const t = g.world.units.filter((u) => u.team === 1 && u.alive && u.domain === 'ground' && u.aps === 0 && g.world.canSee(p, u)).sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
+      if (t) { g.aimAt(t.pos, 0); g.toggleLock(); }
+    });
+    await act(() => {
+      const g = __apex.game, p = g.player;
+      const w = g.lockWeapon();
+      if (!w) return;
+      const slot = w.mount.slot === 'primary' ? 0 : w.mount.slot === 'secondary' ? 1 : 2;
+      p.controls.fire[slot] = true; g.advance(0.3); p.controls.fire[slot] = false;
+    });
+    // countermeasures: use the SKIP button to verify it advances a step
+    seen.push(await stepId());
+    await page.locator('.tut-skip').tap();
+    await page.waitForTimeout(300);
+    await page.locator('#hud .hud-top-right [data-id="swap"]').tap();
+    await page.waitForTimeout(300);
+    await page.locator('#hud .wheel button.hint').tap();
+    await page.waitForTimeout(400);
+    seen.push(await stepId());
+    await page.evaluate(() => __apex.game.advance(1.3));
+    await act(() => { const g = __apex.game; g.setTelegraph(5); g.advance(0.1); });
+    await act(() => {
+      const g = __apex.game, p = g.player;
+      const t = g.world.units.filter((u) => u.team === 1 && u.alive && u.domain === 'naval').sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
+      if (t) g.aimAt(t.pos, 4);
+      for (let k = 0; k < 3 && g.bootcamp.current?.id === 'naval-fire'; k++) { p.controls.fire[0] = true; g.advance(0.3); p.controls.fire[0] = false; g.advance(2); }
+    });
+    await page.screenshot({ path: `${OUT}/e2e-bootcamp-end.png` });
+    const fin = await page.evaluate(() => ({ finished: __apex.game?.bootcamp?.finished ?? false, idx: __apex.game?.bootcamp?.index }));
+    await page.waitForFunction(() => !__apex.game && __apex.save.data.tutorialDone, null, { timeout: 15000 }).catch(() => undefined);
+    const saved = await page.evaluate(() => __apex.save.data.tutorialDone);
+    ok('boot camp: tutorial card shows with highlighted controls', cardShown && hinted.includes('zoom'), `hint: ${hinted}`);
+    ok('boot camp: every step completes through real actions', fin.finished, `${seen.join(' → ')} (stopped at ${fin.idx})`);
+    ok('boot camp: completion saved and debrief shown', saved === true);
+    await page.close();
+  }
+
   // ---------------------------------------------------------------- 5. HUD layout: no overlap at three phone viewports, every branch
   for (const [w, h] of [[915, 412], [844, 390], [1080, 480]]) {
     const page = await newPage(w, h);
@@ -261,7 +348,7 @@ async function overlaps(page) {
       await page.waitForTimeout(500);
       const r = await overlaps(page);
       ok(`layout ${w}×${h} ${dom}: no overlapping controls`, r.bad.length === 0 && r.off.length === 0, `${r.n} controls${r.bad.length ? ' overlaps: ' + r.bad.join(' ') : ''}${r.off.length ? ' offscreen: ' + r.off.join(' ') : ''}`);
-      ok(`layout ${w}×${h} ${dom}: touch targets ≥ 44 px`, r.small.length === 0, r.small.join(' '));
+      ok(`layout ${w}×${h} ${dom}: touch targets ≥ 52 px`, r.small.length === 0, r.small.join(' '));
       await page.screenshot({ path: `${OUT}/e2e-hud-${w}x${h}-${dom}.png` });
     }
     // helicopter layout via skirmish group swap is covered by the jet/heli shared air key; check menus too

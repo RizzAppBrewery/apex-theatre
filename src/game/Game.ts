@@ -17,6 +17,7 @@ import { HitCam } from '../render/xray/HitCam';
 import { Input } from '../input/Input';
 import { audio } from '../audio/AudioEngine';
 import { Hud } from '../ui/hud/Hud';
+import { BootCamp } from './BootCamp';
 import type { AppLike, BattleResult, BattleSetup } from './types';
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _d = new THREE.Vector3(), _m = new THREE.Vector3();
@@ -37,6 +38,9 @@ export class Game {
   readonly hud: Hud;
   readonly hitcam = new HitCam();
   readonly mission: MissionTracker | null;
+  /** firing range or boot camp: static targets, no Battle Director */
+  readonly practice: boolean;
+  bootcamp: BootCamp | null = null;
   readonly loop: FixedLoop;
   player: Unit | null = null;
   /** strike group: one unit per domain (may die and be replaced on respawn) */
@@ -71,7 +75,7 @@ export class Game {
     const map = MAP_BY_ID[setup.map];
     this.world = new World(map, setup.tod, setup.seed);
     this.ai = new AIController(this.world, setup.skill, setup.seed + 11);
-    const range = setup.mode === 'range';
+    const range = this.practice = setup.mode === 'range' || setup.mode === 'bootcamp';
     this.director = range ? null : new BattleDirector(this.world, {
       scale: setup.scale, domains: setup.domains, reserve: setup.reserve, timeLimit: setup.timeLimit, mix: setup.mix,
       pools: [null, setup.enemyPool ?? null],
@@ -105,6 +109,7 @@ export class Game {
     this.loop = new FixedLoop((dt) => this.step(dt), (a, dt) => this.frame(a, dt));
     addEventListener('resize', this.onResize);
     if (setup.mission) this.pushFeed(`Mission: ${setup.mission.name}`, 'info');
+    if (setup.mode === 'bootcamp') this.bootcamp = new BootCamp(this, !!this.group.naval);
   }
 
   private spawnGroupUnit(dom: Domain, def: VehicleDef): Unit | null {
@@ -116,8 +121,18 @@ export class Game {
     const zone = this.world.map.spawns[0][dom];
     if (!zone) return null;
     const pos = new THREE.Vector3(zone.x, dom === 'air' ? (def.air?.heli ? 0 : 1500) : 0, zone.z);
+    let heading = zone.heading;
     if (dom === 'air' && def.air?.heli) pos.y = this.world.terrain.surfaceAt(pos.x, pos.z) + 40;
-    const u = this.world.spawn(def, 0, pos, zone.heading);
+    else if (dom === 'air') {
+      // practice jets start behind the firing line, inbound to the target lanes
+      const g = this.world.map.spawns[0].ground;
+      if (g) {
+        heading = g.heading;
+        pos.set(g.x - Math.sin(g.heading) * 2600, 0, g.z - Math.cos(g.heading) * 2600);
+        pos.y = Math.max(0, this.world.terrain.heightAt(pos.x, pos.z)) + 700;
+      }
+    }
+    const u = this.world.spawn(def, 0, pos, heading);
     u.camo = this.app.save.data.camo[def.id] ?? 0;
     return u;
   }
@@ -192,7 +207,7 @@ export class Game {
   }
 
   canRespawn() {
-    if (this.setup.mode === 'range') return true;
+    if (this.practice) return true;
     return !!this.director && this.director.tickets[0] > 0 && this.director.ended < 0;
   }
 
@@ -627,7 +642,8 @@ export class Game {
     if (p) w.focus.copy(p.pos);
     w.step(dt, this.ai.step);
     this.director?.step(dt);
-    if (this.setup.mode === 'range') this.stepRange(dt);
+    if (this.practice) this.stepRange(dt);
+    this.bootcamp?.step(dt);
     this.mission?.step();
     // player threat warnings + voice
     if (p && p.alive) {
@@ -681,6 +697,11 @@ export class Game {
     } else if (outcome === 'victory') { st.credits += 1200; st.xp += 600; }
     else if (outcome === 'draw') { st.credits += 500; st.xp += 250; }
     if (this.setup.mode === 'range') { st.credits = 0; st.xp = Math.round(st.xp * 0.2); }
+    if (this.setup.mode === 'bootcamp') {
+      const first = !this.app.save.data.tutorialDone;
+      st.credits = outcome === 'victory' && first ? 1500 : 0;
+      st.xp = outcome === 'victory' ? (first ? 500 : 50) : 0;
+    }
     audio.voice(outcome === 'victory' ? 'Victory' : outcome === 'defeat' ? 'Defeat' : 'Battle over', 0);
     this.hud.showEnd(outcome);
     setTimeout(() => this.app.onBattleEnd(st), outcome === 'quit' ? 0 : 2600);
@@ -789,6 +810,7 @@ export class Game {
     this.input.dispose();
     this.hud.dispose();
     this.hitcam.dispose();
+    this.bootcamp?.dispose();
     this.scene.dispose();
     audio.setEngine(null);
     audio.warn(null);

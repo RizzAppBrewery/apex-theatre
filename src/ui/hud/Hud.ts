@@ -38,14 +38,14 @@ export const BUTTONS: BtnSpec[] = [
   { id: 'smoke', label: 'SMOKE', dx: 260, dy: 46, anchor: 'br', size: 'md', when: (u) => u.def.smoke > 0 },
   { id: 'boost', label: 'A/B', dx: 260, dy: 46, anchor: 'br', size: 'md', when: isJet },
   { id: 'shell', label: 'AMMO', dx: 250, dy: 226, anchor: 'br', size: 'sm', when: (u) => (u.weaponsInSlot('primary')[0]?.def.shells?.length ?? 0) > 1 },
-  { id: 'cycle', label: 'NEXT', dx: 252, dy: 98, anchor: 'br', size: 'sm', when: (u) => u.weaponsInSlot('tertiary').length > 1 },
+  { id: 'cycle', label: 'NEXT', dx: 336, dy: 106, anchor: 'br', size: 'sm', when: (u) => u.weaponsInSlot('tertiary').length > 1 },
   { id: 'repair', label: 'FIX', dx: 336, dy: 40, anchor: 'br', size: 'sm', when: (u) => u.domain !== 'air' },
   { id: 'sensor', label: 'IR', dx: 56, dy: 262, anchor: 'br', size: 'sm', when: (u) => u.def.thermal > 0 },
   { id: 'up', label: '▲', dx: 112, dy: 170, anchor: 'bl', size: 'sm', when: isHeli },
   { id: 'down', label: '▼', dx: 112, dy: 112, anchor: 'bl', size: 'sm', when: isHeli },
 ];
 
-const SIZE = { big: 84, md: 58, sm: 46 };
+const SIZE = { big: 84, md: 60, sm: 52 };
 
 export class Hud {
   readonly root: HTMLElement;
@@ -75,6 +75,9 @@ export class Hud {
   abDetent = false;
   private branchKey = 'ground';
   private time = 0;
+  /** left edge of the top-right button bar (measured lazily after each rebuild/resize) */
+  private trLeft = 0;
+  private tut: { el: HTMLElement; step: HTMLElement; title: HTMLElement; text: HTMLElement; bar: HTMLElement; key: string; lit: string[] } | null = null;
 
   constructor(readonly game: Game) {
     this.root = game.app.hudRoot;
@@ -99,6 +102,7 @@ export class Hud {
     this.canvas.width = Math.round(this.W * this.dpr);
     this.canvas.height = Math.round(this.H * this.dpr);
     this.mapImg = null;
+    this.trLeft = 0;
     this.placeButtons();
   }
 
@@ -136,6 +140,8 @@ export class Hud {
     tb('pause', 'II', 'Pause');
     this.refreshLabels();
     this.placeButtons();
+    this.trLeft = 0;
+    if (this.tut) this.tut.lit = [];
   }
 
   private topAction(id: string) {
@@ -166,7 +172,7 @@ export class Hud {
     }
     if (this.slider) {
       const top = Math.max(118, this.H * 0.3), bottom = 26;
-      Object.assign(this.slider.el.style, { left: `${14 + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sal')) || 0)}px`, top: `${top}px`, width: `${48 * sc}px`, height: `${this.H - top - bottom}px` });
+      Object.assign(this.slider.el.style, { left: `${14 + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sal')) || 0)}px`, top: `${top}px`, width: `${54 * sc}px`, height: `${this.H - top - bottom}px` });
       this.syncTelegraph();
     }
   }
@@ -296,13 +302,13 @@ export class Hud {
   openWheel(mode: 'main' | 'swap' = 'main') {
     if (this.wheelEl) { this.closeWheel(); return; }
     const g = this.game;
-    const items: { label: string; sub: string; on?: boolean; act: () => void; disabled?: boolean }[] = [];
+    const items: { id?: string; label: string; sub: string; on?: boolean; act: () => void; disabled?: boolean }[] = [];
     const doms: Domain[] = ['ground', 'air', 'naval'];
     for (const d of doms) {
       const u = g.group[d];
       if (!g.setup.group[d] || (d === 'naval' && !g.world.map.hasSea)) continue;
       const alive = !!u && u.alive;
-      items.push({ label: `${d.toUpperCase()}`, sub: alive ? `${u!.def.short}${u === g.player ? ' · ACTIVE' : ''}` : 'Destroyed', on: u === g.player, disabled: !alive || u === g.player, act: () => g.swapTo(d) });
+      items.push({ id: `slot-${d}`, label: `${d.toUpperCase()}`, sub: alive ? `${u!.def.short}${u === g.player ? ' · ACTIVE' : ''}` : 'Destroyed', on: u === g.player, disabled: !alive || u === g.player, act: () => g.swapTo(d) });
     }
     if (mode === 'main') {
       items.push({ label: 'CAMERA', sub: g.rig.mode, act: () => g.cycleCamera() });
@@ -314,7 +320,7 @@ export class Hud {
     const n = items.length;
     items.forEach((it, i) => {
       const a = (i / n) * Math.PI * 2 - Math.PI / 2;
-      const el = h('button', { class: `slot ${it.on ? 'on' : ''}`, disabled: !!it.disabled, style: { left: `${50 + Math.cos(a) * 38}%`, top: `${50 + Math.sin(a) * 38}%` } }, it.label, h('small', null, it.sub));
+      const el = h('button', { class: `slot ${it.on ? 'on' : ''}`, 'data-id': it.id ?? it.label.toLowerCase(), disabled: !!it.disabled, style: { left: `${50 + Math.cos(a) * 38}%`, top: `${50 + Math.sin(a) * 38}%` } }, it.label, h('small', null, it.sub));
       el.addEventListener('click', (e) => { e.stopPropagation(); this.closeWheel(); it.act(); });
       ring.appendChild(el);
     });
@@ -322,6 +328,7 @@ export class Hud {
     this.wheelEl = h('div', { class: 'wheel' }, ring);
     this.wheelEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); if (e.target === this.wheelEl) this.closeWheel(); });
     this.root.appendChild(this.wheelEl);
+    if (this.tut) this.tut.lit = [];
   }
   private closeWheel() { this.wheelEl?.remove(); this.wheelEl = null; }
 
@@ -454,13 +461,14 @@ export class Hud {
     this.drawTop(ctx, W, sat);
     this.drawMinimap(ctx, 10, sat + 2, 104, p);
     // with a throttle/telegraph slider on the left edge, the text column moves right of its labels
-    const lx = this.slider ? 140 : 10;
-    let y = this.drawDamage(ctx, lx, this.slider ? sat + 8 : sat + 112, p);
+    const lx = this.slider ? 152 : 10;
+    let y = this.drawDamage(ctx, lx, this.slider ? (g.bootcamp ? sat + 112 : sat + 8) : sat + 112, p);
     y = this.drawObjectives(ctx, lx, y + 6);
     this.drawFeed(ctx, lx, y + 6);
     this.drawWeapons(ctx, W, H, p);
     this.drawWarnings(ctx, W, H, p);
     this.drawEvents(ctx, W, H, dt);
+    this.updateTutorial();
     if (g.hitcam.active && g.hitcam.info) this.drawHitcamFrame(ctx);
     if (this.mapOpen) this.drawMap(ctx, W, H);
     if (this.dmgFlash > 0) {
@@ -729,8 +737,12 @@ export class Hud {
 
   private drawTop(ctx: CanvasRenderingContext2D, W: number, y0: number) {
     const g = this.game;
-    const cx = W / 2;
-    const bw = Math.min(110, W * 0.12);
+    if (g.bootcamp) return; // the tutorial card owns the top strip
+    // centre the ticket strip in the gap between the minimap and the top-right button bar
+    if (this.trLeft <= 0) this.trLeft = this.topRight.getBoundingClientRect().left || W - 310;
+    const left = 124, right = Math.min(W, this.trLeft - 8);
+    const cx = Math.min(W / 2, (left + right) / 2);
+    const bw = Math.max(40, Math.min(110, (right - left) / 2 - 62));
     if (g.director) {
       const [a, b] = g.director.tickets;
       const max = Math.max(a, b, 1);
@@ -1120,6 +1132,54 @@ export class Hud {
 
   /** Closes the map on tap (the HUD canvas itself has no pointer events). */
   handleMapTap() { if (this.mapOpen) { this.mapOpen = false; return true; } return false; }
+
+  // ------------------------------------------------------------------ boot camp card
+  private updateTutorial() {
+    const bc = this.game.bootcamp;
+    if (!bc) return;
+    if (!this.tut) {
+      const step = h('div', { class: 'tut-step' });
+      const title = h('div', { class: 'tut-title' });
+      const text = h('div', { class: 'tut-text' });
+      const bar = h('i');
+      const skip = h('button', { class: 'tut-skip', 'data-id': 'tut-skip', 'aria-label': 'Skip step' }, 'SKIP');
+      skip.addEventListener('click', (e) => { e.stopPropagation(); bc.skip(); });
+      const el = h('div', { class: 'tut-card' }, h('div', { class: 'tut-body' }, step, title, text, h('div', { class: 'bar' }, bar)), skip);
+      // the card must not start camera drags or count as taps on the battlefield
+      el.addEventListener('pointerdown', (e) => e.stopPropagation());
+      this.root.appendChild(el);
+      this.tut = { el, step, title, text, bar, key: '', lit: [] };
+    }
+    const t = this.tut;
+    const cur = bc.current;
+    const doneNow = bc.doneTimer > 0;
+    const key = bc.finished ? 'fin' : `${bc.index}:${doneNow}`;
+    if (key !== t.key) {
+      t.key = key;
+      t.el.classList.toggle('ok', doneNow || bc.finished);
+      if (bc.finished || !cur) {
+        t.step.textContent = 'BOOT CAMP';
+        t.title.textContent = 'Training complete';
+        t.text.textContent = 'You are cleared for combined arms operations.';
+      } else {
+        t.step.textContent = `STEP ${bc.index + 1} / ${bc.steps.length}`;
+        t.title.textContent = doneNow ? `✓ ${cur.title}` : cur.title;
+        t.text.textContent = cur.text;
+      }
+      t.bar.style.width = `${(bc.finished ? 1 : (bc.index + (doneNow ? 1 : 0)) / bc.steps.length) * 100}%`;
+    }
+    // pulse the controls the current step is about
+    const lit = bc.highlights();
+    if (lit.join() !== t.lit.join()) {
+      for (const id of t.lit) this.controlEl(id)?.classList.remove('hint');
+      for (const id of lit) this.controlEl(id)?.classList.add('hint');
+      t.lit = lit;
+    }
+  }
+
+  private controlEl(id: string): HTMLElement | null {
+    return this.btns.get(id) ?? (this.root.querySelector(`.hud-top-right [data-id="${id}"], .wheel [data-id="${id}"]`) as HTMLElement | null);
+  }
 
   dispose() {
     this.closeModal();

@@ -57,6 +57,8 @@ export interface SaveData {
   campaign: Record<string, { stars: number; best: number }>;
   career: Career;
   conquest: unknown | null;
+  /** boot camp completed at least once */
+  tutorialDone: boolean;
 }
 
 const KEY = 'apex-theater-save-v1';
@@ -82,6 +84,7 @@ export const defaultSave = (): SaveData => ({
     shipsSunk: 0, aircraftDowned: 0, captures: 0, playTime: 0, medals: [], challengeDay: 0, challengeProgress: {}, challengesDone: [],
   },
   conquest: null,
+  tutorialDone: false,
 });
 
 function merge<T>(base: T, over: any): T {
