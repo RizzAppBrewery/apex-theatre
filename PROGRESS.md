@@ -92,3 +92,25 @@ Live log of what is built, verified and still open. Newest first.
 - **Beta unlock.** `src/game/beta.ts` (`BETA_UNLOCK_ALL = true`): every vehicle is added to the save and every campaign mission is open. The menu reads "MODERN ARMS · BETA". Set it to false for a release build.
 - **TRACK camera feed-forward.** The padlock aims ahead by the target's motion over its easing time, so a crossing jet stays on the lead circle (0.1–0.3° error, down from 0.7°).
 - **Verified.** 130 unit tests, including the new check that a SAM holds fire on a shielded jet until protection ends (without protection it fires at 2 s). All 92 E2E checks pass.
+
+## Forgiving difficulty (beta feedback: "still spawn killed by missiles")
+- **Measured** (`scripts`-style 60 s simulation after a fresh spawn, 4 seeds, 44 units): on the old default a jet drew about 5 enemy missiles a minute and 3 of 4 died; tanks and ships were rarely threatened.
+- **Player assist by enemy skill** (`src/game/difficulty.ts`). Recruit is now the default for battles and campaign missions:
+
+  | Level | Spawn protection | Missile gap | Missiles at once | Damage taken | Flare effect |
+  |---|---|---|---|---|---|
+  | Recruit | 15 s | 18 s | 1 | ×0.45 | ×2.2 |
+  | Veteran | 10 s | 9 s | 1 | ×0.7 | ×1.6 |
+  | Ace | 6 s | none | 2 | ×1 | ×1 |
+
+  - The missile gap is enforced in the AI fire decision (`Unit.launchGate`, `Unit.maxInbound`).
+  - Damage taken scales every hit, blast and torpedo (`Unit.toughness`).
+  - Flare, chaff and decoy chances are multiplied, capped at 95 % (`Unit.cmMul`).
+  - Swapping out of a vehicle returns it to normal AI values.
+- **Auto countermeasures** (Settings, on by default): flares, chaff or a decoy go out when a missile homing on you is about 3 s away.
+- **Aim fix.** The hands-off aim magnetism now holds only on the aircraft you locked, and not within 1 s of a drag. Before, a helicopter near the crosshair pulled the sight back after every swipe.
+- **Re-measured on Recruit.** A jet holding a straight course into enemy airspace survived the first minute in 3 of 4 runs; the one loss was at 56 s, after one hit from 2.5 enemy missiles a minute. Tanks and ships had no losses.
+- **Verified.**
+  - 133 unit tests: difficulty table, toughness scaling, SAM respects the launch gap and spawn protection.
+  - All 92 E2E checks pass.
+  - E2E robustness: the anti-air hit check fires two magazines, and the AWACS check counts living enemies.

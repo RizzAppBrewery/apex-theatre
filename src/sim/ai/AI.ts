@@ -193,8 +193,8 @@ export class AIController {
     const w = this.world;
     const d = u.pos.distanceTo(t.pos);
     const dom = t instanceof Missile ? 'air' : (t as Unit).domain;
-    if (!(t instanceof Missile) && w.inboundCount(t) >= (dom === 'naval' ? 3 : 2)) return false;
-    if (t instanceof UnitClass && t.shield > 0) return false;
+    if (!(t instanceof Missile) && w.inboundCount(t) >= ((t as Unit).maxInbound || (dom === 'naval' ? 3 : 2))) return false;
+    if (t instanceof UnitClass && (t.shield > 0 || t.launchGate > 0)) return false;
     for (const ws of u.weapons) {
       const m = ws.def.missile;
       if (!m || ws.ammo <= 0 || ws.cooldown > 0) continue;

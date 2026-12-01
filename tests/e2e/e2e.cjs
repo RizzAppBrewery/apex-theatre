@@ -309,7 +309,8 @@ async function overlaps(page) {
     await page.evaluate(() => { window.__place(); const g = __apex.game; g.aimAt(window.__jet.pos, 0); });
     await page.waitForTimeout(600);
     await page.evaluate(() => __apex.game.input.held.add('fire'));
-    for (let i = 0; i < 30; i++) {
+    // two magazines: the 35 mm fires a 40-round burst, then reloads for 3 s
+    for (let i = 0; i < 50; i++) {
       const s = await page.evaluate(() => { const g = __apex.game; if (window.__jet.alive && g.gunSol.target) g.aimAt(g.gunSol.lead, 0); return { on: g.gunSol.on, alive: window.__jet.alive }; });
       inSol = inSol || s.on;
       if (i === 6) await page.screenshot({ path: `${OUT}/e2e-air-lead.png` });
@@ -527,7 +528,8 @@ async function overlaps(page) {
     const before = await page.evaluate(() => __apex.game.spotted.size);
     await page.evaluate(() => __apex.game.callIn('awacs'));
     await page.evaluate(() => __apex.game.advance(1.2));
-    const after = await page.evaluate(() => ({ n: __apex.game.spotted.size, enemies: __apex.game.world.units.filter((u) => u.alive && u.team === 1).length }));
+    // count living enemies on the picture (a unit that died this instant can still be in the set until the next refresh)
+    const after = await page.evaluate(() => { const g = __apex.game, alive = g.world.units.filter((u) => u.alive && u.team === 1); return { n: alive.filter((u) => g.spotted.has(u)).length, enemies: alive.length }; });
     ok('AWACS: every enemy contact is shown', after.n === after.enemies && after.n >= before, `${before} → ${after.n} of ${after.enemies}`);
     // barrage: map targeting mode, tap a grid
     await page.evaluate(() => __apex.game.callIn('barrage'));

@@ -167,3 +167,43 @@ describe('spawn protection', () => {
     expect(at).toBeGreaterThanOrEqual(6);
   }, 30000);
 });
+
+describe('player assist (difficulty)', () => {
+  it('Recruit is the default and the most forgiving level', async () => {
+    const { PLAYER_ASSIST, DEFAULT_SKILL } = await import('../src/game/difficulty');
+    expect(DEFAULT_SKILL).toBe('recruit');
+    const r = PLAYER_ASSIST.recruit, a = PLAYER_ASSIST.ace;
+    expect(r.shield).toBeGreaterThanOrEqual(15);
+    expect(r.toughness).toBeLessThan(a.toughness);
+    expect(r.launchGap).toBeGreaterThan(a.launchGap);
+    expect(r.maxInbound).toBe(1);
+    expect(r.cmMul).toBeGreaterThan(a.cmMul);
+  });
+
+  it('toughness scales the damage a vehicle takes from the same blast', async () => {
+    const { applyBlast } = await import('../src/sim/damage/DamageModel');
+    const { Rng } = await import('../src/core/math');
+    const hpAfter = (tough: number) => {
+      const w = new World(MAP_BY_ID.hormuz, 'noon', 42);
+      const jet = w.spawn(VEHICLE_BY_ID.f35a, 0, new Vector3(-2000, 800, 0), 0);
+      jet.toughness = tough;
+      applyBlast(jet, jet.pos.clone().add(new Vector3(6, 0, 0)), 4, new Rng(5), null, 0, 'test');
+      return jet.hp;
+    };
+    const full = VEHICLE_BY_ID.f35a.hp;
+    expect(full - hpAfter(0.45)).toBeLessThan((full - hpAfter(1)) * 0.75);
+  });
+
+  it('enemy SAMs wait out the launch gap before firing at the player again', async () => {
+    const { AIController } = await import('../src/sim/ai/AI');
+    const w = new World(MAP_BY_ID.hormuz, 'noon', 42);
+    const sam = w.spawn(VEHICLE_BY_ID.pantsir, 0, new Vector3(-2000, 0, -1500), 0);
+    const jet = w.spawn(VEHICLE_BY_ID.a10c, 1, new Vector3(-2000, 700, 2500), Math.PI);
+    jet.launchGate = 8;
+    const ai = new AIController(w, 'ace', 1);
+    let at = -1;
+    w.bus.on('missileLaunch', ({ m }) => { if (m.target === jet && at < 0) at = w.time; });
+    for (let i = 0; i < 60 * 20 && at < 0; i++) w.step(1 / 60, (u, dt) => { if (u === sam) ai.step(u, dt); else { u.controls.aim.set(0, 0, -1); u.controls.throttle = 0.8; } });
+    expect(at).toBeGreaterThanOrEqual(8);
+  }, 30000);
+});

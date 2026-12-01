@@ -96,6 +96,7 @@ function internalBlast(u: Unit, p: [number, number, number], kg: number, out: Mo
  * `origin` and `dir` are world-space; dir must be normalized; maxDist bounds the ray.
  */
 export function resolveImpact(u: Unit, origin: Vector3, dir: Vector3, maxDist: number, hit: HitSpec, rng: Rng, attacker: Unit | null, time: number): ImpactReport | null {
+  if (u.toughness !== 1) hit = { ...hit, dmg: hit.dmg * u.toughness, explosive: hit.explosive * u.toughness };
   _q.copy(u.quat).invert();
   _v.copy(origin).sub(u.pos).applyQuaternion(_q);
   _d.copy(dir).applyQuaternion(_q);
@@ -290,6 +291,7 @@ export function checkDeath(u: Unit, attacker: Unit | null, report?: { cause: str
  * heavyweight torpedo sinks a destroyer outright while a carrier needs two.
  */
 export function applyTorpedo(u: Unit, pos: Vector3, kg: number, attacker: Unit | null, time: number, label: string): ImpactReport {
+  kg *= u.toughness;
   _q.copy(u.quat).invert();
   _v.copy(pos).sub(u.pos).applyQuaternion(_q);
   const p: [number, number, number] = [_v.x, _v.y, _v.z];
@@ -319,6 +321,7 @@ export function applyTorpedo(u: Unit, pos: Vector3, kg: number, attacker: Unit |
 
 /** Splash damage from an explosion at world position. Returns a report if anything was damaged. */
 export function applyBlast(u: Unit, pos: Vector3, kg: number, rng: Rng, attacker: Unit | null, time: number, label: string): ImpactReport | null {
+  kg *= u.toughness;
   if (kg <= 0 || !u.alive) return null;
   _q.copy(u.quat).invert();
   _v.copy(pos).sub(u.pos).applyQuaternion(_q);

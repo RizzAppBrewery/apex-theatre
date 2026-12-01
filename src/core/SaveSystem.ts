@@ -18,6 +18,8 @@ export interface Settings {
   sandbox: boolean;
   haptics: boolean;
   autoSmoke: boolean;
+  /** flares/chaff/decoys go out by themselves when a missile homing on you is about 3 s out */
+  autoCm: boolean;
   cinematic: boolean;
   callsign: string;
   hullNumber: string;
@@ -84,7 +86,7 @@ export const defaultSave = (): SaveData => ({
   mastery: {},
   settings: {
     quality: 'medium', sensitivity: 1, invertY: false, hudScale: 1, hudOpacity: 0.92, master: 0.8, sfx: 1, music: 0.5, muted: false,
-    gyro: false, aimAssist: true, flightMode: 'instructor', fps: false, sandbox: false, haptics: true, autoSmoke: false, cinematic: true,
+    gyro: false, aimAssist: true, flightMode: 'instructor', fps: false, sandbox: false, haptics: true, autoSmoke: false, autoCm: true, cinematic: true,
     callsign: 'VIPER', hullNumber: '07',
   },
   hud: {},

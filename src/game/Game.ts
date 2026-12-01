@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PLAYER_ASSIST, type PlayerAssist } from './difficulty';
 import { pickAssist, interceptPoint, lockOrder, nextInCycle, inSolution, AIR_LOCK_RANGE, LOCK_ACQUIRE_S } from './targeting';
 import type { EngineKind } from '../audio/engines';
 import { FixedLoop } from '../core/Loop';
@@ -30,8 +31,6 @@ import type { AppLike, BattleResult, BattleSetup } from './types';
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _d = new THREE.Vector3(), _m = new THREE.Vector3();
 /** Soft gun convergence: the gun only takes the air intercept when it lies within 4° of the sight line. */
 const CONVERGE_COS = Math.cos(4 * Math.PI / 180);
-/** Seconds of spawn protection after spawning or swapping into a vehicle (ends early when you fire). */
-export const SPAWN_SHIELD_S = 6;
 /** Padlock camera easing rate (1/s). */
 const PADLOCK_RATE = 2.2;
 
@@ -104,7 +103,11 @@ export class Game {
   killCam: { victim: Unit; t: number; dur: number; title: string; sub: string; a0: number } | null = null;
   private fpvSaved = { yaw: 0, pitch: 0 };
 
+  /** How forgiving this battle is to the player (from the enemy skill). */
+  readonly assist: PlayerAssist;
+
   constructor(readonly app: AppLike, readonly setup: BattleSetup) {
+    this.assist = PLAYER_ASSIST[setup.skill] ?? PLAYER_ASSIST.recruit;
     const map = MAP_BY_ID[setup.map];
     this.world = new World(map, setup.tod, setup.seed);
     this.ai = new AIController(this.world, setup.skill, setup.seed + 11);
@@ -206,6 +209,8 @@ export class Game {
     if (this.fpv) this.endFpv(true);
     const prev = this.player;
     if (prev && prev !== u) {
+      // the vehicle left behind goes back to being an ordinary AI unit
+      prev.toughness = 1; prev.maxInbound = 0; prev.cmMul = 1; prev.launchGate = 0; prev.shield = 0;
       prev.isPlayer = false;
       prev.playerControlled = false;
       prev.ai = null;
@@ -217,7 +222,11 @@ export class Game {
     u.isPlayer = true;
     // spawn protection: a few seconds before the enemy will launch at the new vehicle, and missiles already
     // homing on it lose their track (they were fired at an AI, not at a player who has not seen them yet)
-    u.shield = SPAWN_SHIELD_S;
+    const assist = this.assist;
+    u.shield = assist.shield;
+    u.toughness = assist.toughness;
+    u.maxInbound = assist.maxInbound;
+    u.cmMul = assist.cmMul;
     for (let i = 0; i < this.world.missiles.count; i++) {
       const m = this.world.missiles.items[i];
       if (m.alive && m.target === u) { m.target = null; m.decoyed = true; }
@@ -382,7 +391,7 @@ export class Game {
         if (m.owner && m.owner === this.player) m.owner.shield = 0;
         if (near(m.pos, 6000)) audio.shot('missile', m.pos, m.owner?.id ?? 0, 0);
         if (m.owner === this.player && m.weapon.id !== 'excalibur') this.app.haptic('medium');
-        if (m.target === this.player) this.app.haptic('warning');
+        if (this.player && m.target === this.player) { this.app.haptic('warning'); this.player.launchGate = this.assist.launchGap; }
       }),
       b.on('explosion', ({ pos, kg, water }) => {
         if (!near(pos, 8000)) return;
@@ -623,6 +632,22 @@ export class Game {
     }
   }
 
+  /**
+   * Auto countermeasures (setting, on by default): flares, chaff or a decoy go out by themselves when an enemy
+   * missile homing on you is about three seconds out.
+   */
+  private autoCountermeasure(p: Unit) {
+    if (!p.alive || p.cm <= 0 || p.cmCooldown > 0 || !this.app.save.data.settings.autoCm) return;
+    const ms = this.world.missiles;
+    for (let i = 0; i < ms.count; i++) {
+      const m = ms.items[i];
+      if (!m.alive || m.target !== p || m.decoyed) continue;
+      const d = m.pos.distanceTo(p.pos);
+      const closing = Math.max(150, m.vel.length());
+      if (d / closing < 3) { p.controls.countermeasure = true; return; }
+    }
+  }
+
   togglePadlock() {
     this.padlock = !this.padlock;
     this.app.toast(this.padlock ? 'Padlock on · camera follows your locked aircraft' : 'Padlock off', 1200);
@@ -715,9 +740,12 @@ export class Game {
     let dy = inp.aimYaw, dp = inp.aimPitch;
     const dragging = !!(dy || dp);
     const firing = inp.isHeld('fire') || inp.isHeld('fire2') || inp.isHeld('fire3');
-    if (s.aimAssist && inp.touchMode && (dragging || firing || this.gunSol.target)) {
+    if (dragging) this.lastDrag = this.world.time;
+    // hands-off magnetism only for the aircraft you locked, and not straight after you looked away
+    const holdOnLock = !!this.gunSol.target && this.gunSol.target === p.lock && this.world.time - this.lastDrag > 1;
+    if (s.aimAssist && inp.touchMode && (dragging || firing || holdOnLock)) {
       // magnetism toward the ballistic lead point: while dragging (with friction), while firing, and while the
-      // sight is held near a tracked aircraft
+      // sight is held near the locked aircraft
       const a = this.assistTarget();
       // a drag that is opening the angle on the target is the player looking away: no friction and no pull
       const ang = a ? Math.acos(clamp(a.dot(this.rig.dir(_d)), -1, 1)) : 0;
@@ -997,6 +1025,8 @@ export class Game {
   private assistUnit: Unit | null = null;
   private assistLast: Unit | null = null;
   private assistAng = 0;
+  /** world time of the last aim drag */
+  private lastDrag = -10;
 
   /**
    * Gun solution on an aircraft: the locked one, or the nearest enemy aircraft within 2.5 km of the sight. The lead
@@ -1046,7 +1076,7 @@ export class Game {
     if (this.ended) return;
     const w = this.world;
     const p = this.player;
-    if (p) { w.focus.copy(p.pos); if (p.shield > 0) p.shield = Math.max(0, p.shield - dt); }
+    if (p) { w.focus.copy(p.pos); if (p.shield > 0) p.shield = Math.max(0, p.shield - dt); this.autoCountermeasure(p); }
     else if (this.spectator) w.focus.copy(this.scene.camera.position);
     w.step(dt, this.ai.step);
     this.director?.step(dt);

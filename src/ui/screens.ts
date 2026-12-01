@@ -1,6 +1,7 @@
 import type { App } from '../game/App';
 import { MAX_SCALE, SCALE_OPTIONS, defaultScale, missionScale, missionReserve } from '../game/scale';
 import { BETA_UNLOCK_ALL } from '../game/beta';
+import { DEFAULT_SKILL } from '../game/difficulty';
 import { reserveFor } from '../sim/ai/BattleDirector';
 import { defaultCamo } from '../game/App';
 import { VEHICLES, VEHICLE_BY_ID, byBranch, type VehicleDef } from '../data/vehicles';
@@ -90,7 +91,7 @@ export function battleSetup(app: App, mode: BattleMode): HTMLElement {
   const d = app.save.data;
   const q = d.settings.quality;
   const st = {
-    map: 'hormuz', tod: 'noon' as TimeOfDay, weather: 'dynamic' as WeatherKind | 'dynamic', scale: defaultScale(mode, q), skill: 'veteran' as Skill,
+    map: 'hormuz', tod: 'noon' as TimeOfDay, weather: 'dynamic' as WeatherKind | 'dynamic', scale: defaultScale(mode, q), skill: DEFAULT_SKILL as Skill,
     domains: new Set<Domain>(mode === 'skirmish' ? ['ground', 'air'] : DOMAINS),
     group: { ...d.selected } as Record<Domain, string>, start: 'ground' as Domain,
   };
@@ -189,7 +190,7 @@ function briefing(app: App, m: MissionDef): HTMLElement {
   const map = MAP_BY_ID[m.map];
   const deploy = () => app.startBattle({
     mode: 'campaign', map: m.map, tod: m.tod, seed: 100 + MISSIONS.indexOf(m) * 17, group: m.group, start: m.start,
-    scale: missionScale(m.scale, app.save.data.settings.quality), skill: 'veteran', domains: m.domains,
+    scale: missionScale(m.scale, app.save.data.settings.quality), skill: DEFAULT_SKILL, domains: m.domains,
     reserve: missionReserve(m.reserve, missionScale(m.scale, app.save.data.settings.quality)),
     timeLimit: m.timeLimit, mix: m.mix, enemyPool: m.enemyPool, mission: m,
   });
@@ -366,7 +367,8 @@ export function settingsScreen(app: App): HTMLElement {
         rangeRow('HUD scale', 0.8, 1.4, 0.05, s.hudScale, (v) => v.toFixed(2), (v) => { s.hudScale = v; save(); }),
         rangeRow('HUD opacity', 0.4, 1, 0.02, s.hudOpacity, (v) => `${Math.round(v * 100)}%`, (v) => { s.hudOpacity = v; save(); }),
         toggleRow('Haptics', s.haptics, (v) => { s.haptics = v; save(); app.haptic('medium'); }),
-        toggleRow('Auto smoke on laser warning', s.autoSmoke, (v) => { s.autoSmoke = v; save(); })),
+        toggleRow('Auto smoke on laser warning', s.autoSmoke, (v) => { s.autoSmoke = v; save(); }),
+        toggleRow('Auto flares / decoys on missile warning', s.autoCm, (v) => { s.autoCm = v; save(); })),
       section('Audio',
         rangeRow('Master', 0, 1, 0.05, s.master, (v) => `${Math.round(v * 100)}%`, (v) => { s.master = v; save(); }),
         rangeRow('Effects', 0, 1, 0.05, s.sfx, (v) => `${Math.round(v * 100)}%`, (v) => { s.sfx = v; save(); }),

@@ -347,6 +347,7 @@ export class World {
 
   private stepStatus(u: Unit, dt: number) {
     u.cmCooldown = Math.max(0, u.cmCooldown - dt);
+    if (u.launchGate > 0) u.launchGate = Math.max(0, u.launchGate - dt);
     u.transient = Math.max(0, u.transient - dt);
     u.smokeCooldown = Math.max(0, u.smokeCooldown - dt);
     u.muzzleFlash = Math.max(0, u.muzzleFlash - dt);
@@ -433,7 +434,7 @@ export class World {
       const m = this.missiles.items[i];
       if (m.target !== u || m.decoyed) continue;
       const ir = m.spec.seeker === 'ir';
-      const p = kind === 'decoy' ? 0.55 : ir ? (m.spec.lockCone >= 75 ? 0.22 : 0.4) : 0.3;
+      const p = Math.min(0.95, (kind === 'decoy' ? 0.55 : ir ? (m.spec.lockCone >= 75 ? 0.22 : 0.4) : 0.3) * u.cmMul);
       if (this.rng.chance(p)) {
         m.decoyed = true;
         m.target = this.flares[this.flares.length - 1 - (ir ? 1 : 0)] ?? null;

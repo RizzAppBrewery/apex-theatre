@@ -141,6 +141,14 @@ export class Unit implements Trackable {
   ecmOn = false;
   /** Spawn protection (s): enemy AI will not launch missiles at this unit and avoids picking it while > 0. */
   shield = 0;
+  /** Damage taken is multiplied by this (player assist on easier difficulties; 1 for everything else). */
+  toughness = 1;
+  /** Seconds until the enemy AI may launch another missile at this unit (set after each launch at the player). */
+  launchGate = 0;
+  /** Most enemy missiles that may home on this unit at once (0 = the domain default). */
+  maxInbound = 0;
+  /** Multiplier on the chance this unit's flares, chaff or decoys pull a missile off it. */
+  cmMul = 1;
   /** strongest enemy jamming on this unit's radar, 0..1 (updated at 2 Hz) */
   jammed = 0;
 
